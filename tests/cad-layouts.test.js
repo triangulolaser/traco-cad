@@ -58,3 +58,16 @@ test('janela projeta o centro e a escala salvos; câmera oblíqua não simula pl
     assert.equal(projection.scale, paper.scale * 2);
     assert.equal(paperProjection(paper, { ...v, direction: { x: 1, y: 0, z: 1 } }), null);
 });
+
+test('recuperação em 2D exige mais curvas, mesma unidade e preservação das folhas, vistas e cotas', async () => {
+    const { acceptDwgProjection } = await import('../src/cad/dwg.js');
+    const original = { units: 'mm', entities: [{type:'line'}, {type:'dimension'}] };
+    const sheets = [{ name:'A', entities: [], viewports:[{id:2}] }];
+    const converted = { ...original, entities: [...original.entities, {type:'circle'}], layouts: sheets };
+    assert.equal(acceptDwgProjection(original, sheets, converted), true);
+    assert.equal(acceptDwgProjection(original, sheets, { ...converted, units:'in' }), false);
+    assert.equal(acceptDwgProjection(original, sheets, { ...converted, layouts:[] }), false);
+    assert.equal(acceptDwgProjection(original, sheets, { ...converted, layouts:[{...sheets[0], viewports:[]}] }), false);
+    assert.equal(acceptDwgProjection(original, sheets, { ...converted, entities:[{type:'line'}, {type:'circle'}] }), false);
+    assert.equal(acceptDwgProjection(original, sheets, { ...converted, entities:original.entities }), false);
+});

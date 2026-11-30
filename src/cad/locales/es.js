@@ -1398,7 +1398,10 @@ export default {
     "{0} (novo).dxf": "{0} (nuevo).dxf",
     "Começar": "Comenzar",
     "Espaço Modelo": "Modelo",
+    "Vistas recuperadas como geometria 2D. Preserve o DWG original; confira as linhas antes de usar para corte.": "Vistas recuperadas como geometría 2D. Conserva el DWG original y verifica las líneas antes de cortar.",
+    "Leitura parcial: a geometria 3D não pôde ser recuperada nas vistas.": "Lectura parcial: no se pudo recuperar la geometría 3D en las vistas.",
     "Edição no papel. Vistas 2D de referência, sem sólidos 3D. Salve em .traco.": "Edición en papel. Vistas 2D de referencia, sin sólidos 3D. Guarda en .traco.",
+    "Edição no papel. Vistas de referência em 2D. Salve em .traco.": "Edición en papel. Vistas de referencia en 2D. Guarda en .traco.",
     "Desenhos com layouts devem ser salvos em .traco para não perder as folhas.": "Guarda los dibujos con presentaciones en .traco para conservar las hojas.",
     "Desenhos com layouts devem ser salvos em .traco.": "Guarda los dibujos con presentaciones en .traco.",
     "Modelo": "Plantilla",
@@ -1752,5 +1755,5 @@ export default {
     "FORA": "FUERA",
     "DENTRO": "DENTRO",
     "ESQUERDA": "IZQUIERDA",
-    "DIREITA": "DERECHA",
+    "DIREITA": "DERECHA"
 };

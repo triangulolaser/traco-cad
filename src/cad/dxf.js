@@ -6,7 +6,7 @@ import {ARRAY_XDATA_APP,arrayXdata} from './array.js';
 
 import { degToRad, radToDeg, rotatePoint, add, sub, scale, distance, perpendicular, normalizeAngle, isDegenerateEntity } from './geometry.js';
 import { createLayer, DEFAULT_LAYER, BYLAYER, LINETYPES } from './document.js';
-import { dimensionGeometry, formatMeasurement } from './dimensions.js';
+import { dimensionGeometry, formatMeasurement, linearTextHandle } from './dimensions.js';
 import { HATCH_PATTERNS, hatchFamilies, upgradeHatch } from './hatch.js';
 
 // ---------------------------------------------------------------------------
@@ -1011,7 +1011,7 @@ function hatchDefinitionLines(groups) {
     }).filter((l) => Math.abs(l.dy) > 1e-9 && [l.angle, l.x, l.y, l.dx, l.dy, ...l.dashes].every(Number.isFinite));
 }
 
-export function parseDxf(text, { preserveBlocks = false, preserveDimensions = false, dimensionGraphics = true, dimensionColor = null, includeLayouts = false } = {}) {
+export function parseDxf(text, { preserveBlocks = false, preserveDimensions = false, dimensionGraphics = true, dimensionColor = null, includeInsunits = false, includeLayouts = false } = {}) {
     const cursor = new Cursor(readPairs(text));
     let layers = [];
     let blocks = new Map();
@@ -1115,6 +1115,7 @@ export function parseDxf(text, { preserveBlocks = false, preserveDimensions = fa
         blocks: preserveBlocks ? blockDefinitions : {},
         units: header.insunits === 1 ? 'in' : 'mm',
         ...(layouts.length ? { layouts } : {}),
+        ...(includeInsunits ? { insunits: header.insunits } : {}),
         ...(resolvedView ? { view: resolvedView } : {}),
     };
 }
@@ -1229,7 +1230,14 @@ function writeDimension(entity,dimStyle){
     const arcLength=entity.kind==='arclength';
     const arcMeasure=arcLength?dimensionGeometry(entity,dimStyle):null;
     const textValue=arcLength?(entity.textOverride??arcMeasure.text):(entity.textOverride??'<>');
-    let out=entityHeader('DIMENSION',entity,'AcDbDimension')+pair(2,name)+pt(10,point)+pt(11,entity.textPosition??entity.linePoint)+pair(70,32+code+(entity.textPosition?128:0))+pair(1,encodeText(textValue))+(arcLength?pair(42,fmt(arcMeasure.measurement)):'')+pair(3,outputDimensionStyles.get(entity)?.name??styleName({...dimStyle,...entity.style,...entity}));
+    const dimEntry = outputDimensionStyles.get(entity);
+    let textPoint = entity.textPosition ?? entity.linePoint;
+    if (!entity.textPosition && (code === 0 || code === 1) && dimEntry?.style.textAbove === true) {
+        // Código 11 guarda o centro do texto, mesmo sem a marca de posição manual.
+        const { point: anchor, normal, lift } = linearTextHandle(entity, dimStyle);
+        textPoint = add(anchor, scale(normal, lift));
+    }
+    let out=entityHeader('DIMENSION',entity,'AcDbDimension')+pair(2,name)+pt(10,point)+pt(11,textPoint)+pair(70,32+code+(entity.textPosition?128:0))+pair(1,encodeText(textValue))+(arcLength?pair(42,fmt(arcMeasure.measurement)):'')+pair(3,outputDimensionStyles.get(entity)?.name??styleName({...dimStyle,...entity.style,...entity}));
     if(code===0||code===1){out+=pair(100,'AcDbAlignedDimension')+pt(13,entity.p1)+pt(14,entity.p2);if(code===0)out+=pair(100,'AcDbRotatedDimension')+pair(50,entity.kind==='vertical'?90:entity.kind==='rotated'?fmt(entity.rotation??0):0);}
     if(code===3||code===4)out+=pair(100,code===3?'AcDbDiametricDimension':'AcDbRadialDimension')+pt(15,{x:entity.center.x+entity.radius,y:entity.center.y})+pair(40,0);
     if(code===5)out+=pair(100,'AcDb3PointAngularDimension')+pt(13,entity.p1)+pt(14,entity.p2)+pt(15,entity.vertex??entity.center);
@@ -1501,7 +1509,8 @@ export function writeDxf(doc, { view = doc.view } = {}) {
     doc.layers.forEach((layer) => {
         const isHex = typeof layer.color === 'string' && layer.color.startsWith('#');
         const aci = isHex ? 7 : Number(layer.color) || 7;
-        const color = layer.visible ? aci : -Math.abs(aci);
+        // camada sem `visible` (ex.: planificado do CAD 3D) é ligada; só `visible: false` grava cor negativa (desligada)
+        const color = layer.visible !== false ? Math.abs(aci) : -Math.abs(aci);
         out += pair(0, 'LAYER') + pair(5, nextHandle()) + pair(100, 'AcDbSymbolTableRecord') + pair(100, 'AcDbLayerTableRecord') + pair(2, layer.name) + pair(70, layer.locked ? 4 : 0) + pair(62, color);
         if (isHex) out += pair(420, parseInt(layer.color.slice(1), 16) || 0);
         out += pair(6, layer.lineType ?? 'CONTINUOUS') + pair(370, layer.lineWeight ?? 0);
@@ -1543,7 +1552,7 @@ export function writeDxf(doc, { view = doc.view } = {}) {
             + pair(2, entry.name) + pair(70, 0)
             + pair(40, validDimScale(st.scale ?? 1)) + pair(41, st.arrowSize ?? 2.5) + pair(42, st.extOffset ?? 0.625) + pair(44, st.extBeyond ?? 1.25)
             + pair(140, st.textHeight ?? 2.5) + pair(144, st.measurementScale ?? 1) + pair(147, st.textGap ?? 0.9)
-            + pair(271, st.precision ?? 2) + pair(77, st.textAbove === false ? 0 : 1) + pair(340, font?.handle ?? [...outputStyles.values()][0].handle);
+            + pair(271, st.precision ?? 2) + (st.textAbove === true ? pair(73, 0) + pair(74, 0) : '') + pair(77, st.textAbove === false ? 0 : 1) + pair(340, font?.handle ?? [...outputStyles.values()][0].handle);
     }
     out += pair(0, 'ENDTAB');
 

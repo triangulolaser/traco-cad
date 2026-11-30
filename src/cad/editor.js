@@ -2233,8 +2233,16 @@ export class Editor {
             const buffer = await file.arrayBuffer();
             let doc = null;
             try {
-                const { dwgToDocument } = await import('./dwg.js');
-                doc = await dwgToDocument(buffer, { name: file.name, filePath: resolvedPath });
+                const { dwgToDocument, convertDwg } = await import('./dwg.js');
+                const dwgUrl = this.root?.dataset?.dwgUrl;
+                doc = await dwgToDocument(buffer, {
+                    name: file.name, filePath: resolvedPath,
+                    recoverOffline: !!window.desktopBridge,
+                    recoverProjection: dwgUrl && !window.desktopBridge ? () => convertDwg(file, dwgUrl) : null,
+                    onProjection: recovered => this.log(recovered
+                        ? 'Vistas recuperadas como geometria 2D. Preserve o DWG original; confira as linhas antes de usar para corte.'
+                        : 'Leitura parcial: a geometria 3D não pôde ser recuperada nas vistas.', recovered ? 'info' : 'warn'),
+                });
             } catch (nativeErr) {
                 console.warn('[Traço CAD] Falha na leitura nativa DWG, testando fallback...', nativeErr);
                 let text = null;

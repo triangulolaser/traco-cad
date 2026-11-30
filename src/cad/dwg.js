@@ -3,6 +3,7 @@
 
 import { createDocument, addEntities } from './document.js';
 import { parseDxf, writeDxf } from './dxf.js';
+import { readAsmCircles, restoreDwgCircles } from './dwg-circles.js';
 
 /**
  * Converte um buffer binário DWG em texto DXF ASCII diretamente em memória.
@@ -54,7 +55,7 @@ export function dwgVersion(u8) {
     return String.fromCharCode(...u8.subarray(0, 6));
 }
 
-async function readDwg(buffer, includeLayouts = false) {
+async function readDwg(buffer, includeLayouts = false, recoverCurves = false, recoverOffline = false) {
     const u8 = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
     if (dwgVersion(u8) === 'AC1009') {
         const { r12DwgToDxfText } = await import('./dwgR12.js');
@@ -63,7 +64,17 @@ async function readDwg(buffer, includeLayouts = false) {
     const acad = await import('@node-projects/acad-ts');
     patchMultiLeaderWriter(acad);
     patchArcDimensionWriter(acad);
-    const reader = new acad.DwgReader(u8);
+    let modelerGeometry = false;
+    const failedModelers = [];
+    const modelerTypes = new Set([acad.ObjectType.REGION, acad.ObjectType.SOLID3D, acad.ObjectType.BODY]);
+    const reader = new acad.DwgReader(u8, includeLayouts ? (_sender, event) => {
+        // Entidades cujo payload não foi lido nem chegam à lista do Modelo.
+        const match = /^Could not read (\d+) with handle:/.exec(event.message);
+        if (match && modelerTypes.has(Number(match[1]))) {
+            modelerGeometry = true;
+            failedModelers.push(Number(match[1]));
+        }
+    } : null);
     const cadDoc = reader.read();
 
     const chunks = [];
@@ -86,11 +97,48 @@ async function readDwg(buffer, includeLayouts = false) {
                 twist: e.twistAngle, flags: e.status, frozenLayers: e.frozenLayers.map(l => l.name),
             })),
     })).sort((a, b) => a.order - b.order) : [];
-    return { text: chunks.join(''), layouts };
+    if (includeLayouts && Array.from(cadDoc.entities).some(e => modelerTypes.has(e.objectType))) modelerGeometry = true;
+    let circles = [], profile = [];
+    if ((recoverCurves || recoverOffline) && failedModelers.length === 1 && failedModelers[0] === acad.ObjectType.SOLID3D &&
+        !Array.from(cadDoc.entities).some(e => modelerTypes.has(e.objectType))) {
+        try {
+            const name = 'AcDb:AcDsPrototype_1b';
+            const header = reader._fileHeader;
+            const descriptor = header?.descriptors?.get(name);
+            const size = descriptor?.decompressedSize * descriptor?.localSections?.length;
+            if (size > 0 && size <= 8 * 1024 * 1024 && header.acadVersion === acad.ACadVersion.AC1032) {
+                const section = reader._getSectionBuffer18(header, name);
+                const signature = new TextEncoder().encode('ASM BinaryFile4');
+                const start = section?.findIndex((b, i) => b === signature[0] &&
+                    signature.every((v, j) => section[i + j] === v));
+                if (start >= 4 && !section.subarray(start + signature.length).some((b, i, tail) =>
+                    b === signature[0] && signature.every((v, j) => tail[i + j] === v))) {
+                    const length = new DataView(section.buffer, section.byteOffset, section.byteLength).getUint32(start - 4, true);
+                    if (length >= signature.length && length <= section.length - start) circles = readAsmCircles(section.subarray(start, start + length),
+                        recoverOffline ? value => { profile = value; } : null);
+                }
+            }
+        } catch {
+            // Internal reader API is optional; preserve the existing recovery path.
+        }
+    }
+    return { text: chunks.join(''), layouts, modelerGeometry, circles, profile };
 }
 
 export async function dwgToDxfText(buffer) {
     return (await readDwg(buffer)).text;
+}
+
+export function acceptDwgProjection(native, sheets, candidate) {
+    const curves = new Set(['line', 'arc', 'circle', 'polyline', 'spline', 'ellipse']);
+    const count = (entities, filter) => entities.filter(filter).length;
+    if (candidate.units !== native.units || !sheets.every(sheet =>
+        candidate.layouts?.some(l => l.name === sheet.name &&
+            l.entities.length >= sheet.entities.length &&
+            sheet.viewports.every(v => l.viewports.some(w => w.id === v.id))))) return false;
+    const types = new Set(native.entities.map(e => e.type));
+    return count(candidate.entities, e => curves.has(e.type)) > count(native.entities, e => curves.has(e.type))
+        && [...types].every(type => count(candidate.entities, e => e.type === type) >= count(native.entities, e => e.type === type));
 }
 
 /**
@@ -102,12 +150,37 @@ export async function dwgToDxfText(buffer) {
  * @param {string|null} [options.filePath]
  * @returns {Promise<Object>} Traço CAD Document
  */
-export async function dwgToDocument(buffer, { name = 'desenho.dwg', filePath = null } = {}) {
-    const { text, layouts } = await readDwg(buffer, true);
-    const parsed = parseDxf(text, { preserveBlocks: true, preserveDimensions: true, dimensionColor: 1, includeLayouts: true });
-    const sheets = layouts?.length ? layouts.map(layout => ({
+export async function dwgToDocument(buffer, { name = 'desenho.dwg', filePath = null, recoverProjection = null, recoverOffline = false, onProjection = () => {} } = {}) {
+    const { text, layouts, modelerGeometry, circles, profile } = await readDwg(buffer, true, !!recoverProjection, recoverOffline);
+    const parse = value => parseDxf(value, { preserveBlocks: true, preserveDimensions: true, dimensionColor: 1, includeLayouts: true });
+    let parsed = parse(text);
+    let sheets = layouts?.length ? layouts.map(layout => ({
         ...layout, entities: parsed.layouts?.find(l => l.name === layout.name)?.entities ?? [],
     })) : parsed.layouts;
+    if (modelerGeometry && sheets?.some(l => l.viewports.length)) {
+        let recovered = false;
+        if (recoverProjection) {
+            try {
+                const candidate = parse(await recoverProjection());
+                if (acceptDwgProjection(parsed, sheets, candidate)) {
+                    // Mantenha as câmeras DWG (inclusive camadas congeladas); a conversão entrega o Modelo 2D.
+                    sheets = sheets.map(sheet => ({
+                        ...sheet, entities: candidate.layouts.find(l => l.name === sheet.name).entities,
+                    }));
+                    parsed = { ...candidate, entities: restoreDwgCircles(parsed.entities, candidate.entities, circles) };
+                    recovered = true;
+                }
+            } catch {
+                // A leitura parcial continua disponível com aviso, sem perder o Modelo.
+            }
+        }
+        if (!recovered && recoverOffline && profile?.length &&
+            parsed.layers.every(l => l.name === '0' || l.name.toLowerCase() === 'defpoints')) {
+            parsed = { ...parsed, entities: [...parsed.entities, ...profile] };
+            recovered = true;
+        }
+        onProjection(recovered);
+    }
 
     // addEntities normaliza e dá id a cada entidade, como na abertura de DXF.
     return addEntities({
