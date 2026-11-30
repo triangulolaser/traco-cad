@@ -1,3 +1,4 @@
+import { paperProjection } from './layouts.js';
 import {canvasFont,fontEm,LINE_SPACING} from './fonts.js';
 import {expandInsert} from './blocks.js';
 import { tr } from './i18n.js';
@@ -189,12 +190,13 @@ export class Renderer {
 
         if (state.showGrid) this.drawGrid();
         this.drawAxes();
+        if (state.layout) this.drawLayoutReferences(state.layout, state.model, ctx);
 
         const visible = viewport.visibleBox?.() ?? box;
         const spatial = state.doc ? getDocumentSpatialIndex(state.doc) : null;
         const entities = spatial ? spatial.search(visible) : visibleEntities(state.doc);
         const hidden = state.hiddenIds ?? new Set();
-        const webglActive = Boolean(this.webglSurface?.isSupported() && state.useWebGL !== false && hidden.size === 0);
+        const webglActive = Boolean(this.webglSurface?.isSupported() && state.useWebGL !== false && !state.layout && hidden.size === 0);
         if (webglActive && state.doc) {
             this.webglSurface.renderFrame(state.doc, viewport, {
                 theme: this.theme,
@@ -466,6 +468,43 @@ export class Renderer {
         const px = this.viewport.scale;
         const unit = Math.min(Math.max(px, 0.35), 1.2);
         return def.pattern.map((v) => Math.max(1.5, Math.abs(v === 0 ? 1.5 : v) * unit));
+    }
+
+    drawLayoutReferences(layout, model, ctx) {
+        const sheet = this.viewport;
+        const oldCtx = this.ctx;
+        const oldDoc = this.currentDoc;
+        const spatial = getDocumentSpatialIndex(model);
+        for (const view of layout.viewports) {
+            const hw = view.width / 2, hh = view.height / 2;
+            const corners = [[-hw, -hh], [hw, -hh], [hw, hh], [-hw, hh]].map(([x, y]) =>
+                sheet.worldToScreen({ x: view.center.x + x, y: view.center.y + y }));
+            ctx.save();
+            this.ctx = ctx;
+            try {
+                ctx.beginPath();
+                ctx.moveTo(corners[0].x, corners[0].y);
+                corners.slice(1).forEach(p => ctx.lineTo(p.x, p.y));
+                ctx.closePath();
+                ctx.strokeStyle = this.theme.offsetAccent;
+                ctx.lineWidth = 1;
+                ctx.stroke();
+                ctx.clip();
+                const mapping = paperProjection(sheet, view);
+                if (!mapping) continue;
+                this.viewport = mapping.projection;
+                this.currentDoc = model;
+                for (const entity of spatial.search(this.viewport.visibleBox())) {
+                    if (layerOf(model, entity.layer)?.visible === false || view.frozenLayers?.includes(entity.layer)) continue;
+                    this.drawEntity(entity, { color: this.entityDisplayColor(entityColor(entity, model)), width: 1 });
+                }
+            } finally {
+                this.viewport = sheet;
+                this.currentDoc = oldDoc;
+                this.ctx = oldCtx;
+                ctx.restore();
+            }
+        }
     }
 
     drawEntity(entity, style) {

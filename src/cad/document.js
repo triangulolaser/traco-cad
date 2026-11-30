@@ -273,7 +273,12 @@ export function ensureEntityIds(doc) {
         seen.add(id);
         return { ...e, id };
     });
-    return changed ? { ...doc, entities } : doc;
+    const layouts = doc.layouts?.map(sheet => {
+        const next = ensureEntityIds({ entities: sheet.entities });
+        return next.entities === sheet.entities ? sheet : { ...sheet, entities: next.entities };
+    });
+    return changed || layouts?.some((l, i) => l !== doc.layouts[i])
+        ? { ...doc, entities, ...(layouts ? { layouts } : {}) } : doc;
 }
 
 // Operações puras sobre o documento. Cada uma retorna um novo documento.

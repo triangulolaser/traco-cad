@@ -54,11 +54,11 @@ export function dwgVersion(u8) {
     return String.fromCharCode(...u8.subarray(0, 6));
 }
 
-export async function dwgToDxfText(buffer) {
+async function readDwg(buffer, includeLayouts = false) {
     const u8 = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
     if (dwgVersion(u8) === 'AC1009') {
         const { r12DwgToDxfText } = await import('./dwgR12.js');
-        return r12DwgToDxfText(u8);
+        return { text: r12DwgToDxfText(u8) };
     }
     const acad = await import('@node-projects/acad-ts');
     patchMultiLeaderWriter(acad);
@@ -75,7 +75,22 @@ export async function dwgToDxfText(buffer) {
     };
     const writer = new acad.DxfWriter(stream, cadDoc);
     writer.write();
-    return chunks.join('');
+    const layouts = includeLayouts ? Array.from(cadDoc.layouts).filter(l => l.isPaperSpace).map(l => ({
+        name: l.name, order: l.tabOrder,
+        viewports: Array.from(l.associatedBlock?.entities ?? []).filter(e => e instanceof acad.Viewport
+            && e.id > 1 && e.activeStatus > 0 && e.width > 0 && e.height > 0 && e.viewHeight > 0)
+            .map(e => ({
+                id: e.id, center: { ...e.center }, viewCenter: { ...e.viewCenter },
+                target: { ...e.viewTarget }, direction: { ...e.viewDirection },
+                width: e.width, height: e.height, viewHeight: e.viewHeight,
+                twist: e.twistAngle, flags: e.status, frozenLayers: e.frozenLayers.map(l => l.name),
+            })),
+    })).sort((a, b) => a.order - b.order) : [];
+    return { text: chunks.join(''), layouts };
+}
+
+export async function dwgToDxfText(buffer) {
+    return (await readDwg(buffer)).text;
 }
 
 /**
@@ -88,8 +103,11 @@ export async function dwgToDxfText(buffer) {
  * @returns {Promise<Object>} Traço CAD Document
  */
 export async function dwgToDocument(buffer, { name = 'desenho.dwg', filePath = null } = {}) {
-    const dxfText = await dwgToDxfText(buffer);
-    const parsed = parseDxf(dxfText, { preserveBlocks: true, preserveDimensions: true, dimensionColor: 1 });
+    const { text, layouts } = await readDwg(buffer, true);
+    const parsed = parseDxf(text, { preserveBlocks: true, preserveDimensions: true, dimensionColor: 1, includeLayouts: true });
+    const sheets = layouts?.length ? layouts.map(layout => ({
+        ...layout, entities: parsed.layouts?.find(l => l.name === layout.name)?.entities ?? [],
+    })) : parsed.layouts;
 
     // addEntities normaliza e dá id a cada entidade, como na abertura de DXF.
     return addEntities({
@@ -101,6 +119,7 @@ export async function dwgToDocument(buffer, { name = 'desenho.dwg', filePath = n
         name,
         filePath: filePath || null,
         sourceFormat: 'dwg',
+        ...(sheets?.some(l => l.entities.length || l.viewports.length) ? { layouts: sheets } : {}),
         ...(parsed.view ? { view: parsed.view } : {}),
     }, parsed.entities);
 }
@@ -119,6 +138,7 @@ export async function dwgToDocument(buffer, { name = 'desenho.dwg', filePath = n
  */
 export async function documentToDwg(doc, { view = doc.view } = {}) {
     const acad = await import('@node-projects/acad-ts');
+    if (doc.layouts?.length) throw new Error('Desenhos com layouts devem ser salvos em .traco.');
     const dxfText = writeDxf(doc, { view });
     const cadDoc = new acad.DxfReader(new TextEncoder().encode(dxfText)).read();
     ensureDwgDefaults(acad, cadDoc);

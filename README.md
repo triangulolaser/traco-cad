@@ -12,6 +12,14 @@ the drawings that go to the machines.
 
 ![Traço CAD, dark theme, with a hole selected](docs/images/traco-dark.png)
 
+| Field | Value |
+| --- | --- |
+| **Package / Version** | `traco-cad-desktop` (`0.3.89` in [package.json](package.json)) |
+| **Stack** | Plain ES6 JavaScript, HTML5 Canvas / WebGL, Vite `^6.2`, Tauri `~2.11` (Rust) |
+| **Platforms** | Windows, macOS (Apple Silicon & Intel), Linux (plus web dev mode) |
+| **Test Suite** | `node --test tests/*.test.js` |
+| **License** | [GNU AGPL-3.0](LICENSE) (commercial licensing available) |
+
 ## Features
 
 - **2D drafting**: line, polyline, circle and arc (including 2- and 3-point, tangent and the
@@ -33,11 +41,8 @@ the drawings that go to the machines.
   drawings, 8 per version.
 - **Desktop app**: tabs, recovery of open work, file associations and signed automatic updates.
 
-Traço is CAD only: no nesting, CAM or machine post-processing.
-
-The interface is available in English, Spanish and Portuguese, following the system language
-or the selector next to the theme button. Commands use their usual English names (`LINE`,
-`CIRCLE`, `TRIM`, `OFFSET`…), and Portuguese aliases also work.
+> [!NOTE]
+> Traço is **2D CAD only**: no nesting, CAM or machine post-processing. The interface is available in English, Spanish and Portuguese, following the system language or the selector next to the theme button. Commands use their usual English names (`LINE`, `CIRCLE`, `TRIM`, `OFFSET`…), and Portuguese aliases also work.
 
 ![Traço CAD, light theme](docs/images/traco-light.png)
 
@@ -56,25 +61,37 @@ Requires Node.js 20+ and, for the desktop app, [Rust and the Tauri prerequisites
 npm ci
 npm test              # engine tests (node --test)
 npm run dev           # web version at http://localhost:5173
+npm run build         # production web bundle (vite build)
 npm run tauri dev     # desktop app in development mode
 npm run tauri build   # installer for the current OS
 ```
 
-Builds made from source check for updates at the same address as the official installers. To
-produce signed update packages of your own, use your own `tauri signer` key and turn on
-`createUpdaterArtifacts` in `src-tauri/tauri.conf.json`.
+> [!IMPORTANT]
+> Builds made from source check for updates at the same address as the official installers. To produce signed update packages of your own, use your own `tauri signer` key and turn on `createUpdaterArtifacts` in [src-tauri/tauri.conf.json](src-tauri/tauri.conf.json).
+
+## Architecture
+
+```mermaid
+flowchart LR
+    UI["Interface (src/cad.js: Ribbon, Panels, Tabs, Properties)"] --> Engine["CAD Engine (src/cad/: Document, Geometry, Commands, Snaps)"]
+    Engine --> Render["Canvas / WebGL Renderer (renderer.js, renderer-webgl.js)"]
+    Engine --> IO["Native File I/O (DXF, DWG, SVG, PDF, QET, CDR)"]
+    UI --> Bridge["Desktop Bridge and Updater (src/main.js, src/updater.js)"]
+    Bridge --> Tauri["Tauri / Rust Shell (src-tauri/: File Ops, Fonts, Updates)"]
+```
 
 ## Layout
 
 | Path | Contents |
-|---|---|
-| `src/cad/` | Engine: document, geometry, commands, snaps, rendering and file formats |
-| `src/cad.js` | Interface: ribbon, panels, tabs and properties |
-| `src/main.js`, `src/updater.js` | Desktop bridge and automatic updates |
-| `src-tauri/` | Native app (Rust/Tauri) |
-| `tests/` | Engine and interface tests |
-| `AGENTS.md` | Rules for contributors and coding agents |
-| `glossary.md` | Project glossary |
+| --- | --- |
+| [src/cad/](src/cad/) | Engine: document, geometry, commands, snaps, rendering and file formats |
+| [src/cad.js](src/cad.js) | Interface: ribbon, panels, tabs and properties |
+| [src/main.js](src/main.js), [src/updater.js](src/updater.js) | Desktop bridge and automatic updates |
+| [src-tauri/](src-tauri/) | Native app (Rust/Tauri) |
+| [tests/](tests/) | Engine and interface tests (`node --test`) |
+| [examples/](examples/) | Sample drawings (`sheet-bracket.dxf`) |
+| [AGENTS.md](AGENTS.md) | Rules for contributors and coding agents |
+| [glossary.md](glossary.md) | Project glossary |
 
 ## License
 

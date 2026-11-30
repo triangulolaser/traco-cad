@@ -53,10 +53,11 @@ export function documentToTraco(doc) {
         juncoes: [],
         ligacoes: [],
         anotacoes,
+        ...(doc.layouts?.length ? { layouts: doc.layouts } : {}),
     };
     const packed = packNativeImages(clean(out));
-    const payload = Object.keys(packed.images).length
-        ? { ...packed.value, versao: 2, imagens: packed.images } : packed.value;
+    const payload = doc.layouts?.length ? { ...packed.value, versao: 3, imagens: packed.images }
+        : Object.keys(packed.images).length ? { ...packed.value, versao: 2, imagens: packed.images } : packed.value;
     return `${JSON.stringify(payload, null, 2)}\n`;
 }
 
@@ -75,8 +76,8 @@ export function tracoToDocument(text, { name = 'desenho.traco' } = {}) {
         throw new Error(`Arquivo .traco ilegível: ${error.message}`);
     }
     if (data?.formato !== TRACO_FORMAT) throw new Error('Não é um arquivo do Traço.');
-    if (![TRACO_VERSION, 2].includes(data.versao)) throw new Error(`Versão ${data.versao} do .traco não suportada.`);
-    if (data.versao === 2) {
+    if (![TRACO_VERSION, 2, 3].includes(data.versao)) throw new Error(`Versão ${data.versao} do .traco não suportada.`);
+    if (data.versao >= 2) {
         const { imagens, ...rest } = data;
         data = unpackNativeImages(rest, imagens);
     }
@@ -100,6 +101,9 @@ export function tracoToDocument(text, { name = 'desenho.traco' } = {}) {
         ...(data.vista ? { view: data.vista } : {}),
         dimStyle: data.estilo_cota ?? base.dimStyle,
         entities,
+        ...(data.versao === 3 && Array.isArray(data.layouts) ? {
+            layouts: data.layouts,
+        } : {}),
     };
     doc = ensureEntityIds(doc);
     return { doc, warnings };

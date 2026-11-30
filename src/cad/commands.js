@@ -4671,7 +4671,7 @@ function hasRasterImages(doc) {
 // Formato em que o SAVE grava o desenho: o de origem (QElectroTech ou DWG) ou DXF.
 export function saveFormatOf(doc) {
     // DXF e DWG não levam a imagem junto; desenho com imagem ou aberto de .traco salva em .traco.
-    if (hasRasterImages(doc)) return 'traco';
+    if (doc?.layouts?.length || hasRasterImages(doc)) return 'traco';
     if (doc?.sourceFormat === 'traco' || /\.traco$/i.test(doc?.name || '')) return 'traco';
     for (const ext of ['elmt', 'qet', 'dwg']) {
         if (doc?.sourceFormat === ext || new RegExp(`\\.${ext}$`, 'i').test(doc?.name || '')) return ext;
@@ -4680,7 +4680,10 @@ export function saveFormatOf(doc) {
 }
 
 async function getExportPayload(editor, format = saveFormatOf(editor.doc)) {
-    const sourceDoc = editor.doc;
+    const sourceDoc = editor.history?.present ?? editor.doc;
+    if (sourceDoc.layouts?.length && format !== 'traco') {
+        throw new Error('Desenhos com layouts devem ser salvos em .traco para não perder as folhas.');
+    }
     if (format === 'traco') {
         const { documentToTraco } = await import('./traco-file.js');
         const { prepareNativeImages } = await import('./native-images.js');

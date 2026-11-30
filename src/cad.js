@@ -1666,7 +1666,7 @@ class TabManager {
             if (this.isTabDirty(tab)) {
                 this.activate(tab.id);
                 const doc = this.getTabDoc(tab);
-                const choice = await askSaveBeforeClose(this.root, doc?.name || 'Sem título.dxf', saveFormatOf(doc));
+                const choice = await askSaveBeforeClose(this.root, doc?.name || 'Sem título.dxf', saveFormatOf(doc), Boolean(doc?.layouts?.length));
                 if (choice.action === 'cancel') return false;
                 if (choice.action === 'save') {
                     // Nome ou tipo trocado no diálogo vira Salvar Como com esses dados.
@@ -1993,11 +1993,38 @@ function closeBlankLaunchTab(tabs) {
     tabs.closeTabs([tab], null, { force: true });
 }
 
+function renderLayoutTabs(editor, strip) {
+    const doc = editor.history.present;
+    const layouts = doc.layouts ?? [];
+    const key = JSON.stringify([layouts.map(l => l.name), editor.activeLayout]);
+    if (strip.dataset.key === key) return;
+    const focused = strip.contains(document.activeElement);
+    strip.dataset.key = key;
+    strip.hidden = !layouts.length;
+    strip.replaceChildren();
+    if (!layouts.length) return;
+    for (const name of [null, ...layouts.map(l => l.name)]) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.textContent = name ?? t('Espaço Modelo');
+        button.setAttribute('aria-pressed', String((editor.activeLayout ?? null) === name));
+        button.addEventListener('keydown', event => {
+            if (['Enter', ' '].includes(event.key)) event.stopPropagation();
+        });
+        button.addEventListener('click', () => editor.switchLayout(name));
+        strip.append(button);
+    }
+    const hint = document.createElement('span');
+    hint.textContent = t('Edição no papel. Vistas 2D de referência, sem sólidos 3D. Salve em .traco.');
+    strip.append(hint);
+    if (focused) strip.querySelector('[aria-pressed="true"]')?.focus();
+}
+
 const SAVE_FORMAT_LABELS = { traco: 'Traço (.traco)', dxf: 'DXF', dwg: 'DWG', elmt: 'ELMT (QElectroTech)', qet: 'QET (QElectroTech)' };
 
 // Pergunta Salvar / Não salvar / Cancelar, com nome e tipo do arquivo editáveis.
 // Devolve { action }, e em Salvar com nome ou tipo trocado também target: { name, format }.
-function askSaveBeforeClose(root, docName, format = 'dxf') {
+function askSaveBeforeClose(root, docName, format = 'dxf', nativeOnly = false) {
     const name = String(docName ?? 'desenho');
     if (!root || typeof document === 'undefined') {
         if (typeof window === 'undefined' || typeof window.confirm !== 'function') return Promise.resolve({ action: 'discard' });
@@ -2005,7 +2032,7 @@ function askSaveBeforeClose(root, docName, format = 'dxf') {
         return Promise.resolve({ action: window.confirm(t('Fechar "{name}" sem salvar?', { name })) ? 'discard' : 'cancel' });
     }
     const stem = name.replace(/\.(dxf|dwg|elmt|qet|svg|cdr|traco)$/i, '');
-    const formats = ['dxf', 'dwg', ...(['elmt', 'qet', 'traco'].includes(format) ? [format] : [])];
+    const formats = nativeOnly ? ['traco'] : ['dxf', 'dwg', ...(['elmt', 'qet', 'traco'].includes(format) ? [format] : [])];
     root.querySelectorAll('[data-cad-confirm-modal]').forEach((el) => el.remove());
     const cleanName = name.replace(/[&<>"']/g, (c) => ({
         '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
@@ -2256,8 +2283,16 @@ async function initCad(root) {
     bootUsage();
     setupLocale(root);
     let tabs = null;
+    const layoutTabs = document.createElement('div');
+    layoutTabs.className = 'cad-layout-tabs';
+    layoutTabs.hidden = true;
+    layoutTabs.setAttribute('role', 'group');
+    layoutTabs.setAttribute('aria-label', t('Layouts'));
+    const stage = root.querySelector('[data-cad-stage]');
+    (stage?.closest('.cad-workspace') ?? stage)?.after(layoutTabs);
     const editor = new Editor(root, {
         onChange: (e) => {
+            renderLayoutTabs(e, layoutTabs);
             refreshUi(e, root);
             renderProperties(e, root);
             e.onLayersChanged?.();

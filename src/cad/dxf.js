@@ -23,6 +23,81 @@ function readPairs(text) {
     return pairs;
 }
 
+// Reads sheet metadata without mixing paper-space geometry into the model.
+export function readDxfLayouts(text) {
+    const cursor = new Cursor(readPairs(text));
+    const layouts = [];
+    const paperRecords = [];
+    let blockOwner = null;
+    const viewports = [];
+    let section = '';
+    while (!cursor.done()) {
+        const pair = cursor.next();
+        if (pair.code !== 0) continue;
+        const groups = collectGroup(cursor);
+        if (pair.value === 'SECTION') section = first(groups, 2, '');
+        if (pair.value === 'ENDSEC') section = '';
+        if (section === 'OBJECTS' && pair.value === 'LAYOUT') {
+            const start = groups.findIndex(g => g.code === 100 && g.value === 'AcDbLayout');
+            if (start < 0) continue;
+            const space = groups.slice(start + 1);
+            const name = first(space, 1, '');
+            const order = num(first(space, 71));
+            const owner = first(space, 330, '').toUpperCase();
+            if (name && order > 0) layouts.push({ name, order, owner });
+        }
+        if (!['BLOCKS', 'ENTITIES'].includes(section)) continue;
+        if (section === 'BLOCKS' && pair.value === 'ENDBLK') blockOwner = null;
+        if (section === 'BLOCKS' && pair.value === 'BLOCK') {
+            blockOwner = /^\*Paper_Space/i.test(first(groups, 2, '')) ? entityOwner(groups) : null;
+            continue;
+        }
+        const owner = blockOwner || entityOwner(groups);
+        const layoutName = first(groups, 410, '');
+        if (pair.value !== 'VIEWPORT') {
+            if (blockOwner || (section === 'ENTITIES' && (owner || layoutName))) {
+                paperRecords.push({ owner, layoutName, pair, groups });
+            }
+            continue;
+        }
+        const id = num(first(groups, 69));
+        const height = num(first(groups, 41));
+        const width = num(first(groups, 40));
+        const viewHeight = num(first(groups, 45));
+        if (id <= 1 || Math.min(height, width, viewHeight) <= 0 || num(first(groups, 68)) <= 0) continue;
+        const point = code => ({ x: num(first(groups, code)), y: num(first(groups, code + 10)) });
+        viewports.push({
+            id, owner, layoutName, center: point(10),
+            viewCenter: point(12), target: { ...point(17), z: num(first(groups, 37)) },
+            direction: { ...point(16), z: num(first(groups, 36)) },
+            width, height, viewHeight, twist: num(first(groups, 51)), flags: num(first(groups, 90)),
+        });
+    }
+    const belongs = (record, owner, name) => record.layoutName
+        ? record.layoutName === name : Boolean(owner && record.owner === owner);
+    return layouts.sort((a, b) => a.order - b.order).map(({ owner, ...layout }) => ({
+        ...layout,
+        viewports: viewports.filter(v => belongs(v, owner, layout.name))
+            .map(({ owner, layoutName, ...view }) => view),
+        entities: parseEntitiesSection(new Cursor(paperRecords.filter(r => belongs(r, owner, layout.name))
+            .flatMap(r => [r.pair, ...r.groups])), 'ENDSEC', true, true),
+    }));
+}
+
+function entityOwner(groups) {
+    const entityStart = groups.findIndex(g => g.code === 100 && g.value === 'AcDbEntity');
+    const prefix = entityStart < 0 ? groups : groups.slice(0, entityStart);
+    // Reactors can also use code 330; the owner is outside their braces.
+    let depth = 0;
+    let owner = '';
+    for (const { code, value } of prefix) {
+        if (code === 102 && value.startsWith('{')) depth++;
+        else if (code === 102 && value === '}') depth = Math.max(0, depth - 1);
+        else if (!depth && code === 330) owner = value.toUpperCase();
+    }
+    return owner;
+}
+
 function num(value) {
     const n = Number(value);
     return Number.isFinite(n) ? n : 0;
@@ -936,7 +1011,7 @@ function hatchDefinitionLines(groups) {
     }).filter((l) => Math.abs(l.dy) > 1e-9 && [l.angle, l.x, l.y, l.dx, l.dy, ...l.dashes].every(Number.isFinite));
 }
 
-export function parseDxf(text, { preserveBlocks = false, preserveDimensions = false, dimensionGraphics = true, dimensionColor = null } = {}) {
+export function parseDxf(text, { preserveBlocks = false, preserveDimensions = false, dimensionGraphics = true, dimensionColor = null, includeLayouts = false } = {}) {
     const cursor = new Cursor(readPairs(text));
     let layers = [];
     let blocks = new Map();
@@ -970,6 +1045,7 @@ export function parseDxf(text, { preserveBlocks = false, preserveDimensions = fa
         else if (section === 'BLOCKS') blocks = parseBlocks(cursor, preserveDimensions, dimensionGraphics);
         else if (section === 'ENTITIES') entities = parseEntitiesSection(cursor, 'ENDSEC', preserveDimensions, dimensionGraphics, true);
     }
+    const layouts = includeLayouts ? readDxfLayouts(text) : [];
     const styles=layers.textStyles??{};
     const applyStyles=items=>items.map(e=>{
         const ds=e.type==='dimension'?layers.dimStyles?.[e.textStyleName]:null;
@@ -1006,8 +1082,13 @@ export function parseDxf(text, { preserveBlocks = false, preserveDimensions = fa
     else entities = flattenInserts(entities, blocks);
     const references=new Set([...entities,...Object.values(blockDefinitions).flatMap(b=>b.entities)].filter(e=>e.type==='insert'||e.type==='__insert').map(e=>e.name));
     for(const name of Object.keys(blockDefinitions))if(name.startsWith('*DTRACO')&&!references.has(name))delete blockDefinitions[name];
+    for (const layout of layouts) {
+        layout.entities = recolorDimensions(applyStyles(layout.entities)
+            .flatMap(e => resolveLeader(e, layers.dimStyles)).map(resolveMeasurement))
+            .map(e => e.type === '__insert' ? hydrateInsert(e, blockDefinitions) : e);
+    }
     const layerNames = new Set(layers.map((l) => l.name));
-    entities.forEach((e) => {
+    [...entities, ...layouts.flatMap(l => l.entities)].forEach((e) => {
         if (!layerNames.has(e.layer)) {
             layers.push(createLayer(e.layer));
             layerNames.add(e.layer);
@@ -1033,6 +1114,7 @@ export function parseDxf(text, { preserveBlocks = false, preserveDimensions = fa
         entities,
         blocks: preserveBlocks ? blockDefinitions : {},
         units: header.insunits === 1 ? 'in' : 'mm',
+        ...(layouts.length ? { layouts } : {}),
         ...(resolvedView ? { view: resolvedView } : {}),
     };
 }
@@ -1309,6 +1391,7 @@ function writeEntity(entity, dimStyle) {
 }
 
 export function writeDxf(doc, { view = doc.view } = {}) {
+    if (doc.layouts?.length) throw new Error('Desenhos com layouts devem ser salvos em .traco.');
     handle = 0x100;
     const definitions = {};
     for (const [name, def] of Object.entries(doc.blocks ?? {})) {

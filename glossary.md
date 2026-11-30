@@ -31,3 +31,6 @@ aliases and prompts.
 _Avoid_: tool, function
 
 **Rotation snap**: Soft horizontal/vertical alignment of a selected straight edge during ROTATE. Highlights the edge and releases as the pointer moves away; typed angles stay exact.
+
+**Layout**: a paper-space sheet with editable entities separate from model space.
+A **viewport** shows a read-only view of the model on that sheet.

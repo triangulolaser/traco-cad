@@ -1815,3 +1815,27 @@ body:has([data-cad-app]) .app-content > .container-fluid {
 .cad-text-editor-inplace .cad-text-editor-toggles { padding: 0; gap: 8px; }
 .cad-text-editor-inplace .cad-local-font-picker { display: contents; }
 .cad-text-editor-inplace .cad-local-font-picker [role="status"] { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+
+.cad-app:has(> .cad-layout-tabs:not([hidden])) {
+    grid-template-rows: auto auto minmax(0, 1fr) auto auto auto;
+}
+.cad-layout-tabs:not([hidden]) {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 3px 8px;
+    overflow-x: auto;
+    white-space: nowrap;
+    background: var(--cad-panel);
+}
+.cad-layout-tabs button {
+    color: inherit;
+    background: var(--cad-bg);
+    border: 1px solid var(--cad-border);
+    padding: 2px 8px;
+}
+.cad-layout-tabs button[aria-pressed="true"] {
+    font-weight: bold;
+    border-color: var(--cad-text);
+}
+.cad-layout-tabs span { margin-inline-start: 6px; }

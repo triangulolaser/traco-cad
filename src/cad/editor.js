@@ -1,3 +1,4 @@
+import { documentForLayout, layoutOf, updateLayoutDocument } from './layouts.js';
 import {ensureFont} from './fonts.js';
 import { DRAG_TYPE as EXPORT_DRAG_TYPE, exportedByToken, exportedByPath, insertExportedBlock } from './export-balloon.js';
 import { usage } from '../usage-telemetry.js';
@@ -197,7 +198,34 @@ export class Editor {
     // ------------------------------------------------------------------ estado
 
     get doc() {
-        return this.history.present;
+        const doc = this.history.present;
+        const name = this.activeLayout;
+        if (this.layoutDocCache?.doc !== doc || this.layoutDocCache?.name !== name) {
+            this.layoutDocCache = { doc, name, result: documentForLayout(doc, name) };
+        }
+        return this.layoutDocCache.result;
+    }
+
+    switchLayout(name) {
+        if (name !== null && !layoutOf(this.history.present, name)) return;
+        if (this.activeLayout === name) return;
+        closeTextEditorModal();
+        if (this.pending) this.cancel();
+        if (this.activeGrip) this.cancelGripDrag();
+        if (!this.activeLayout) this.modelLayoutViewport = this.getSession().viewport;
+        this.activeLayout = name;
+        this.window = this.rubber = this.snap = this.hover = this.hoverGrip = null;
+        this.preview = [];
+        this.selection.clear();
+        this.zoomStack = [];
+        this.viewport.rotation = 0;
+        if (!name && this.modelLayoutViewport) {
+            Object.assign(this.viewport, this.modelLayoutViewport);
+            this.invalidate();
+        } else {
+            this.zoomExtents();
+        }
+        this.onChange(this);
     }
 
     get drawing() {
@@ -225,13 +253,13 @@ export class Editor {
 
     commit(label, doc) {
         doc = this.applyDrawProps(doc);
-        this.history.commit(label, doc);
+        this.history.commit(label, updateLayoutDocument(this.history.present, this.activeLayout, doc));
         usage('edit');
         setEntityContext({ dimStyle: doc.dimStyle });
         this.selection = new Set([...this.selection].filter((id) => doc.entities.some((e) => e.id === id)));
         // Comandos que guardam ids entre passos (MATCHPROP) consultam a troca feita por este commit.
         this.lastRenamedIds = null;
-        if (this.collabBridge) {
+        if (this.collabBridge && !doc.layouts?.length) {
             // A ponte troca ids locais (e1, e2…) por ids globais; a seleção acompanha.
             const renamed = this.collabBridge.commitLocalDocument(doc);
             if (renamed?.size) this.selection = new Set([...this.selection].map((id) => renamed.get(id) ?? id));
@@ -264,6 +292,7 @@ export class Editor {
     }
 
     loadDocument(doc) {
+        this.activeLayout = null;
         for (const entity of doc.entities || []) if (entity.fontFamily) {
             ensureFont(entity).then(() => this.invalidate()).catch(error => this.log(error.message, 'warn'));
         }
@@ -305,12 +334,13 @@ export class Editor {
     getSession() {
         return {
             history: this.history,
-            viewport: { scale: this.viewport.scale, originX: this.viewport.originX, originY: this.viewport.originY },
+            viewport: (this.activeLayout && this.modelLayoutViewport) || { scale: this.viewport.scale, originX: this.viewport.originX, originY: this.viewport.originY },
             memory: this.memory,
         };
     }
 
     setSession(session) {
+        this.activeLayout = null;
         if (this.pending) this.cancel();
         // Caixa de seleção, grip arrastado e prévias pertencem à aba que se deixa;
         // sem limpar, o segundo clique completaria a caixa no desenho da outra aba.
@@ -331,7 +361,7 @@ export class Editor {
     }
 
     setDocumentName(name, filePath = undefined) {
-        const next = { ...this.doc, name };
+        const next = { ...this.history.present, name };
         if (filePath !== undefined) next.filePath = filePath;
         this.history.replace(next);
         this.onChange(this);
@@ -339,7 +369,7 @@ export class Editor {
 
     setCurrentLayer(name) {
         if (!layerOf(this.doc, name)) return;
-        this.history.replace({ ...this.doc, currentLayer: name });
+        this.history.replace({ ...this.history.present, currentLayer: name });
         this.onChange(this);
     }
 
@@ -475,7 +505,7 @@ export class Editor {
     }
 
     applyRemoteDocument(nextDoc) {
-        if (!nextDoc) return;
+        if (!nextDoc || this.history.present.layouts?.length) return;
         // Origem do arquivo é local (onde este usuário salva); o documento compartilhado não a carrega.
         for (const key of ['sourceFormat', 'filePath']) if (this.doc?.[key] !== undefined && nextDoc[key] === undefined) nextDoc = { ...nextDoc, [key]: this.doc[key] };
         this.history.replace(nextDoc);
@@ -497,6 +527,8 @@ export class Editor {
         const rubber = this.activeGrip ? this.rubber : (this.pending?.reference && this.cursorWorld && ['point', 'pointOrEntity'].includes(this.pending.mode) ? { from: this.pending.reference, to: this.effectiveCursor() } : null);
         this.renderer.draw({
             doc: this.doc,
+            layout: layoutOf(this.history?.present, this.activeLayout),
+            model: this.history?.present,
             dimStyle: this.doc.dimStyle,
             selection: this.selection,
             preview,
@@ -2039,6 +2071,10 @@ export class Editor {
                 boxAddPoint(box, { x: b.maxX, y: b.maxY });
             }
         });
+        for (const { center, width, height } of layoutOf(this.history.present, this.activeLayout)?.viewports ?? []) {
+            boxAddPoint(box, { x: center.x - width / 2, y: center.y - height / 2 });
+            boxAddPoint(box, { x: center.x + width / 2, y: center.y + height / 2 });
+        }
         // Enquadramento opcional do referencial; ZE ajusta somente o desenho.
         if (includeOrigin && !boxIsEmpty(box)) boxAddPoint(box, { x: 0, y: 0 });
         this.viewport.zoomToBox(box);
@@ -2180,7 +2216,7 @@ export class Editor {
             const existing = this.tabs.findExistingTab({ name: file.name, filePath: resolvedPath });
             if (existing) {
                 const doc = this.tabs.getTabDoc?.(existing);
-                if (doc && doc.entities?.length > 0) {
+                if (doc && (doc.entities?.length > 0 || doc.layouts?.length)) {
                     this.tabs.activate(existing.id);
                     this.log(`O arquivo "${file.name}" já está aberto em uma aba. Alternando para a aba existente.`, 'info');
                     return true;
@@ -2210,7 +2246,7 @@ export class Editor {
                 }
                 if (!text) throw nativeErr;
                 const { parseDxf } = await import('./dxf.js');
-                const parsed = parseDxf(text, { preserveBlocks: true, preserveDimensions: true });
+                const parsed = parseDxf(text, { preserveBlocks: true, preserveDimensions: true, includeLayouts: true });
                 doc = addEntities({
                     ...createDocument(),
                     layers: parsed.layers,
@@ -2220,15 +2256,16 @@ export class Editor {
                     name: file.name,
                     filePath: resolvedPath,
                     sourceFormat: 'dwg',
+                    ...(parsed.layouts ? { layouts: parsed.layouts } : {}),
                     ...(parsed.view ? { view: parsed.view } : {}),
                 }, parsed.entities);
             }
 
-            if (!doc || !doc.entities || !doc.entities.length) {
+            if (!doc || !doc.entities || (!doc.entities.length && !doc.layouts?.length)) {
                 throw new Error('O DWG não contém entidades 2D suportadas pelo editor.');
             }
 
-            if (this.tabs && this.doc?.entities?.length > 0) this.tabs.add();
+            if (this.tabs && (this.doc?.entities?.length || this.doc?.layouts?.length)) this.tabs.add();
             this.loadDocument(doc);
             usage('import_success');
             this.resize();
@@ -2401,7 +2438,7 @@ export class Editor {
         }
         let parsed;
         try {
-            parsed = parseDxf(text,{preserveBlocks:true,preserveDimensions:true,dimensionColor:1});
+            parsed = parseDxf(text,{preserveBlocks:true,preserveDimensions:true,dimensionColor:1,includeLayouts:true});
         } catch (error) {
             usage('import_failure');
             this.log(`Falha ao ler DXF: ${error.message}`, 'error');
@@ -2416,6 +2453,7 @@ export class Editor {
             name,
             filePath: filePath || null,
             ...(parsed.view ? { view: parsed.view } : {}),
+            ...(parsed.layouts ? { layouts: parsed.layouts } : {}),
         };
         this.loadDocument(addEntities(doc, parsed.entities));
         this.setSourceFile?.(name, text);
