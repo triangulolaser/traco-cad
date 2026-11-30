@@ -77,11 +77,11 @@ export function clampDynFieldPosition(screen, stageWidth, stageHeight, fieldWidt
 }
 
 // Mira como no BricsCAD: sem comando, cruz + quadrado; pedindo objeto (TRIM, EXTEND, seleção), só o quadrado;
-// pedindo ponto ou valor, só a cruz; pickCursor força o quadrado (Dimensão pede a linha primeiro).
+// pedindo ponto ou valor, só a cruz; pickCursor mostra o quadrado apenas sobre um alvo elegível.
 const PICK_MODES = new Set(['entity', 'entityOrWindow', 'selection']);
-function crosshairMode(pending) {
+function crosshairMode(pending, hover) {
     if (!pending) return 'select';
-    if (pending.pickCursor) return 'pick';
+    if (pending.pickCursor) return hover ? 'pick' : 'point';
     return PICK_MODES.has(pending.mode) ? 'pick' : 'point';
 }
 
@@ -541,9 +541,10 @@ export class Editor {
             window: this.window,
             showGrid: this.settings.grid,
             showCrosshair: Boolean(this.cursorWorld),
-            crosshairMode: crosshairMode(this.pending),
+            crosshairMode: crosshairMode(this.pending, this.hover),
             tracking: ['point', 'pointOrEntity'].includes(this.pending?.mode) ? { points: this.tracking, lines: this.trackingLines } : null,
             hover: this.hover,
+            dashedHover: Boolean(this.pending?.pickCursor && this.hover),
             hoverGrip: this.hoverGrip,
             activeGrip: this.activeGrip,
             commandActive: Boolean(this.pending),
@@ -804,8 +805,11 @@ export class Editor {
         if (!isPointPrompt && !this.activeGrip) return;
         // Alça de concordância: o raio sai da posição livre do mouse, sem encaixe.
         if (this.filletDrag) return;
-        // Ponto interno da hachura: encaixar numa borda tornaria o clique ambíguo.
-        if (this.pending?.freePoint && !this.activeGrip) return;
+        // Posição da cota e ponto interno da hachura não capturam a geometria.
+        if (this.pending?.freePoint && !this.activeGrip) {
+            this.centerHint = null;
+            return;
+        }
         const tolerance = this.viewport.pixelsToWorld(SNAP_PIXELS);
         const exclude = new Set(this.pending?.hide ?? (this.activeGrip ? [this.activeGrip.entityId] : []));
         const spatial = getDocumentSpatialIndex(this.doc);
@@ -1606,6 +1610,7 @@ export class Editor {
         this.closeDynInput();
         return new Promise((resolve, reject) => {
             this.pending = { mode, prompt, resolve, reject, ...options };
+            if (options.pickCursor) this.hover = this.cursorWorld ? this.hitTest(this.cursorWorld, { filter: options.filter })?.id ?? null : null;
             const dynInput = options.dynInput || (COMMANDS[this.running]?.dimInput ? autoDimSpec(this, this.pending) : null);
             if (dynInput) this.openDynInput(dynInput);
             const suffix = options.defaultValue !== undefined && options.defaultValue !== null ? ` <${typeof options.defaultValue === 'number' ? formatNumber(options.defaultValue, 4) : tr(options.defaultValue)}>` : '';
@@ -1619,6 +1624,7 @@ export class Editor {
         const pending = this.pending;
         if (!pending) return;
         this.pending = null;
+        if (pending.pickCursor) this.hover = null;
         this.closeDynInput();
         this.snap = null;
         this.window = null;
@@ -1932,7 +1938,7 @@ export class Editor {
             const option = matchKeyword(value, pending.options);
             if (option) return this.resolvePending({ keyword: option.key });
         }
-        const override = parseSnapOverride(value);
+        const override = pending.freePoint ? null : parseSnapOverride(value);
         if (override) {
             pending.snapOverride = override;
             this.closeDynInput();

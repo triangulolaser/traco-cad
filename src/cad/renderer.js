@@ -196,7 +196,7 @@ export class Renderer {
         const spatial = state.doc ? getDocumentSpatialIndex(state.doc) : null;
         const entities = spatial ? spatial.search(visible) : visibleEntities(state.doc);
         const hidden = state.hiddenIds ?? new Set();
-        const webglActive = Boolean(this.webglSurface?.isSupported() && state.useWebGL !== false && !state.layout && hidden.size === 0);
+        const webglActive = Boolean(this.webglSurface?.isSupported() && state.useWebGL !== false && !state.dashedHover && !state.layout && hidden.size === 0);
         if (webglActive && state.doc) {
             this.webglSurface.renderFrame(state.doc, viewport, {
                 theme: this.theme,
@@ -243,7 +243,7 @@ export class Renderer {
             const style = {
                 color: this.entityDisplayColor(entityColor(entity, state.doc)),
                 width: selected ? baseWidth + 0.8 : hovered ? baseWidth + 0.6 : baseWidth,
-                dashed: selected,
+                dashed: selected || Boolean(hovered && state.dashedHover),
                 dash: this.dashFor(lineType),
                 alpha: 1,
             };

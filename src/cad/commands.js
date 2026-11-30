@@ -3521,7 +3521,7 @@ function dimPreview(editor, base) {
 
 async function placeDimension(editor, base, prompt = 'Posição da linha de cota') {
     ensureDimensionSetup(editor, [base.p1, base.p2].filter(Boolean));
-    const res = await editor.getPoint(prompt, { preview: dimPreview(editor, base) });
+    const res = await editor.getPoint(prompt, { freePoint: true, preview: dimPreview(editor, base) });
     if (!res.point) return null;
     const entity = withAngularQuadrant({ ...base, type: 'dimension', layer: base.layer ?? DIMENSION_LAYER, linePoint: res.point });
     if (base.kind === 'auto') entity.kind = chooseLinearKind(base.p1, base.p2, res.point);
@@ -3599,7 +3599,10 @@ export function dimensionTarget(entity, pickPoint) {
 async function dimension(editor) {
     ensureDimensionSetup(editor);
     for (;;) {
-        const first = await editor.getPointOrEntity('Clique em uma linha, arco ou círculo [ou dois pontos; Enter para sair]:', { allowEnter: true, pickCursor: true });
+        const first = await editor.getPointOrEntity('Clique em uma linha, arco ou círculo [ou dois pontos; Enter para sair]:', {
+            allowEnter: true, pickCursor: true, freePoint: true,
+            filter: (entity) => ['line', 'arc', 'circle', 'polyline', 'lwpolyline'].includes(entity.type),
+        });
         if (!first || first.enter) return null;
         if (first.entity) {
             const base = dimensionTarget(first.entity, first.pickPoint ?? first.point);
@@ -3649,6 +3652,7 @@ async function dimLinear(editor) {
     }
 
     const res = await editor.getPoint('Posição da linha de cota', {
+        freePoint: true,
         options: [{ key: 'h', label: 'Horizontal' }, { key: 'v', label: 'Vertical' }, { key: 'a', label: 'Alinhada' }],
         preview: dimPreview(editor, { kind: 'auto', p1, p2 }),
     });
