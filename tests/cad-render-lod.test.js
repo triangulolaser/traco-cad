@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { Renderer } from '../src/cad/renderer.js';
 import { Viewport } from '../src/cad/viewport.js';
 import { transformEntity } from '../src/cad/geometry.js';
-import { normalizeEntity } from '../src/cad/document.js';
+import { createDocument, normalizeEntity } from '../src/cad/document.js';
 import '../src/cad/extra-entities.js';
 
 test('drawSpline calcula e reaproveita _sampledPts em cache, decimando vertices no zoom afastado', () => {
@@ -174,4 +174,26 @@ test('drawHatch sai imediatamente se a projecao em tela for menor que 1.5px', ()
     } finally {
         globalThis.Path2D = oldPath2D;
     }
+});
+
+test('cena mantém todos os segmentos subpixel de um raio no zoom geral', () => {
+    const viewport = new Viewport(300, 220);
+    viewport.scale = 3;
+    viewport.originX = 80;
+    viewport.originY = 150;
+    const points = Array.from({ length: 25 }, (_, i) => {
+        const t = i * Math.PI / 48;
+        return { x: 10 + 1.75 * Math.cos(t), y: 10 + 1.75 * Math.sin(t) };
+    });
+    const doc = createDocument();
+    doc.entities = points.slice(1).map((end, i) => normalizeEntity({ type: 'line', layer: '0', start: points[i], end }));
+    const ends = [];
+    const ctx = {
+        save() {}, restore() {}, setTransform() {}, fillRect() {}, setLineDash() {},
+        beginPath() {}, moveTo() {}, lineTo(x, y) { ends.push({ x, y }); }, stroke() {},
+    };
+    const renderer = new Renderer({ getContext: () => ctx }, viewport);
+    renderer.drawOrigin = () => {};
+    renderer.draw({ doc, selection: new Set() });
+    assert.deepEqual(ends, points.slice(1).map(p => viewport.worldToScreen(p)));
 });

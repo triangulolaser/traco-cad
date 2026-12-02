@@ -1,6 +1,9 @@
 // Interface do Traço em inglês. Chave = texto original em português (ver i18n.js).
 // Texto novo na interface entra aqui na mesma MR (o teste cad-i18n-coverage cobra).
 export default {
+    "DXF (cópia do modelo)": "DXF (model copy)",
+    "DXF (cópia do modelo, sem folhas)": "DXF (model copy, no layouts)",
+    "Cópia DXF do modelo exportada; salve em .traco para guardar o desenho completo.": "Model DXF copy exported; save as .traco to keep the full drawing.",
     "Mais": "More",
     "Mais opções": "More options",
     "Nova camada": "New layer",
@@ -1400,7 +1403,6 @@ export default {
     "Espaço Modelo": "Model",
     "Vistas recuperadas como geometria 2D. Preserve o DWG original; confira as linhas antes de usar para corte.": "Views recovered as 2D geometry. Keep the original DWG; verify lines before cutting.",
     "Leitura parcial: a geometria 3D não pôde ser recuperada nas vistas.": "Partial import: 3D geometry could not be recovered in the views.",
-    "Edição no papel. Vistas 2D de referência, sem sólidos 3D. Salve em .traco.": "Paper-space editing. 2D reference views, without 3D solids. Save as .traco.",
     "Edição no papel. Vistas de referência em 2D. Salve em .traco.": "Paper-space editing. 2D reference views. Save as .traco.",
     "Desenhos com layouts devem ser salvos em .traco para não perder as folhas.": "Save drawings with layouts as .traco to keep their sheets.",
     "Desenhos com layouts devem ser salvos em .traco.": "Save drawings with layouts as .traco.",

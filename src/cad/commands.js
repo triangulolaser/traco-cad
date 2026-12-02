@@ -4821,9 +4821,19 @@ async function saveAs(editor, args = []) {
     const originalDoc = editor.doc;
     const target = args?.[0] && typeof args[0] === 'object' ? args[0] : null;
     const format = target?.format || saveFormatOf(originalDoc);
-    const payload = await getExportPayload(editor, format);
+    const sourceDoc = editor.history?.present ?? originalDoc;
+    const modelCopy = target?.modelCopy === true && format === 'dxf' && saveFormatOf(sourceDoc) === 'traco';
+    const payload = modelCopy ? {
+        content: writeDxf({ ...sourceDoc, layouts: [] }),
+        name: `${String(sourceDoc.name || 'desenho').replace(/\.[^.]+$/, '')}-modelo.dxf`,
+        ext: 'dxf',
+        filterName: 'Desenho DXF (*.dxf)',
+    } : await getExportPayload(editor, format);
     const stem = String(target?.name ?? '').trim().replace(/\.(dxf|dwg|elmt|qet|svg|cdr|traco)$/i, '');
-    if (stem) payload.name = `${stem}.${payload.ext}`;
+    if (stem) {
+        const originalStem = String(sourceDoc.name || '').replace(/\.[^.]+$/, '');
+        payload.name = `${stem}${modelCopy && stem === originalStem ? '-modelo' : ''}.${payload.ext}`;
+    }
     const changed = (Boolean(originalDoc.filePath) && !originalDoc.filePath.toLowerCase().endsWith(`.${payload.ext}`)) || (Boolean(target) && (format !== saveFormatOf(originalDoc) || payload.name !== originalDoc.name));
     const remember = (fileName, filePath, saved = targetSaved) => {
         saved.setName(fileName, filePath);
@@ -4835,7 +4845,7 @@ async function saveAs(editor, args = []) {
 
     if (bridge && typeof bridge.showSaveDialog === 'function' && typeof bridge.saveFile === 'function') {
         const folder = originalDoc.filePath?.match(/^(.*[\/\\])/)?.[1] ?? '';
-        const defaultPath = changed ? `${folder}${payload.name}` : (originalDoc.filePath || payload.name);
+        const defaultPath = modelCopy || changed ? `${folder}${payload.name}` : (originalDoc.filePath || payload.name);
         const selected = await bridge.showSaveDialog({
             defaultPath,
             filters: [
@@ -4851,6 +4861,10 @@ async function saveAs(editor, args = []) {
         const { entities } = editor.doc;
         await saveToDisk(editor, bridge, selected, payload.content);
         const fileName = selected.split(/[\/\\]/).pop() || selected;
+        if (modelCopy) {
+            editor.log('Cópia DXF do modelo exportada; salve em .traco para guardar o desenho completo.', 'info');
+            return null;
+        }
         remember(fileName, selected, saved);
         saved.markClean();
         editor.tabs?.render?.();
@@ -4864,11 +4878,15 @@ async function saveAs(editor, args = []) {
     const name = stem ? payload.name : await editor.getString('Nome do arquivo', { defaultValue: payload.name });
     if (!name) return null;
     const finalName = name.toLowerCase().endsWith(`.${payload.ext}`) ? name : `${name}.${payload.ext}`;
-    remember(finalName, changed ? null : undefined);
+    if (!modelCopy) remember(finalName, changed ? null : undefined);
     if (payload.isBinary || payload.content instanceof Uint8Array) {
         editor.downloadFile(payload.content, finalName, 'image/vnd.dwg');
     } else {
         editor.downloadText(payload.content, finalName);
+    }
+    if (modelCopy) {
+        editor.log('Cópia DXF do modelo exportada; salve em .traco para guardar o desenho completo.', 'info');
+        return null;
     }
     targetSaved.markClean();
     editor.tabs?.render?.();

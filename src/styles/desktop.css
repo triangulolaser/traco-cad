@@ -26,6 +26,19 @@ html, body {
 .cad-mode-switch { flex-shrink: 0; margin-right: 6px; }
 .cad-mode-switch button { padding-inline: 9px; }
 .cad-brand { flex-shrink: 0; white-space: nowrap; }
+.desktop-update-brand {
+    position: relative; appearance: none; border: 0; background: none; font-family: inherit;
+}
+.desktop-update-brand.is-update-available {
+    cursor: pointer; outline: 1px solid #16804a; outline-offset: -1px; border-radius: 4px;
+}
+.desktop-update-brand.is-update-available:focus-visible { outline: 2px solid var(--cad-accent); }
+.desktop-update-brand-marker { display: none; position: absolute; top: -5px; inset-inline-end: 0; }
+.desktop-update-brand.is-update-available .desktop-update-brand-marker { display: inline-flex; }
+.desktop-update-brand .desktop-update-brand-marker .bi {
+    color: #08783f; background: var(--cad-panel); border-radius: 50%; font-size: 11px;
+}
+.cad-app[data-cad-theme="dark"] .desktop-update-brand-marker .bi { color: #65d69a; }
 .cad-ribbon-quick { flex-wrap: nowrap; flex-shrink: 0; gap: 2px; }
 .cad-ribbon-quick .cad-btn-icon { width: 28px; min-width: 28px; height: 28px; padding: 0; }
 .cad-ribbon-quick .cad-layer-dropdown-toggle, .cad-ribbon-quick .cad-layer-select { width: 112px; min-width: 0; }
@@ -45,7 +58,7 @@ html, body {
 .desktop-more-locale select { margin-left: auto; margin-right: 0; max-width: 132px; }
 .desktop-more-menu :focus-visible, .desktop-more-toggle:focus-visible { outline: 2px solid var(--cad-accent); outline-offset: 1px; }
 
-/* Aviso de atualização: mesmo visual do TriWorks desktop (cartão claro, texto do
+/* Aviso de atualização: mesmo visual do CAD 3D desktop (cartão claro, texto do
    sistema, botão principal azul). Cores fixas para não depender do tema do CAD. */
 .desktop-update-banner {
     position: fixed;

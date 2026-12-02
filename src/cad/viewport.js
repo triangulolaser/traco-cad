@@ -11,6 +11,23 @@ export class Viewport {
         this.originY = height / 2;
         this.minScale = 1e-5;
         this.maxScale = 1e5;
+        // Giro da vista (radianos, anti-horário no mundo). A tela mostra o mundo girado por -rotation:
+        // com rotation = θ, uma reta a θ graus aparece na horizontal. Fica em 0 fora da edição de texto.
+        this.rotation = 0;
+    }
+
+    /** Ângulo de tela (canvas, Y para baixo) de uma direção do mundo. */
+    screenAngle(worldAngle) {
+        return -(worldAngle - (this.rotation || 0));
+    }
+
+    /** Gira a vista mantendo o ponto do mundo `pivot` no mesmo lugar da tela. */
+    setRotation(rotation, pivot = this.screenToWorld({ x: this.width / 2, y: this.height / 2 })) {
+        const at = this.worldToScreen(pivot);
+        this.rotation = Number.isFinite(rotation) ? rotation : 0;
+        const now = this.worldToScreen(pivot);
+        this.originX += at.x - now.x;
+        this.originY += at.y - now.y;
     }
 
     resize(width, height) {
@@ -22,11 +39,19 @@ export class Viewport {
     }
 
     worldToScreen(p) {
-        return { x: p.x * this.scale + this.originX, y: -p.y * this.scale + this.originY };
+        const r = this.rotation;
+        if (!r) return { x: p.x * this.scale + this.originX, y: -p.y * this.scale + this.originY };
+        const c = Math.cos(r), s = Math.sin(r);
+        return { x: (p.x * c + p.y * s) * this.scale + this.originX, y: -(p.y * c - p.x * s) * this.scale + this.originY };
     }
 
     screenToWorld(s) {
-        return { x: (s.x - this.originX) / this.scale, y: -(s.y - this.originY) / this.scale };
+        const x = (s.x - this.originX) / this.scale;
+        const y = -(s.y - this.originY) / this.scale;
+        const r = this.rotation;
+        if (!r) return { x, y };
+        const c = Math.cos(r), sn = Math.sin(r);
+        return { x: x * c - y * sn, y: x * sn + y * c };
     }
 
     pixelsToWorld(px) {
@@ -49,6 +74,11 @@ export class Viewport {
     centerOn(worldPoint) {
         this.originX = this.width / 2 - worldPoint.x * this.scale;
         this.originY = this.height / 2 + worldPoint.y * this.scale;
+        if (this.rotation) {
+            const s = this.worldToScreen(worldPoint);
+            this.originX += this.width / 2 - s.x;
+            this.originY += this.height / 2 - s.y;
+        }
     }
 
     zoomToBox(box, margin = 0.08) {
@@ -68,7 +98,11 @@ export class Viewport {
     visibleBox() {
         const a = this.screenToWorld({ x: 0, y: this.height });
         const b = this.screenToWorld({ x: this.width, y: 0 });
-        return { minX: a.x, minY: a.y, maxX: b.x, maxY: b.y };
+        if (!this.rotation) return { minX: a.x, minY: a.y, maxX: b.x, maxY: b.y };
+        const c = this.screenToWorld({ x: 0, y: 0 });
+        const d = this.screenToWorld({ x: this.width, y: this.height });
+        const xs = [a.x, b.x, c.x, d.x], ys = [a.y, b.y, c.y, d.y];
+        return { minX: Math.min(...xs), minY: Math.min(...ys), maxX: Math.max(...xs), maxY: Math.max(...ys) };
     }
 
     getView() {

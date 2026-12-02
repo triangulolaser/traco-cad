@@ -208,8 +208,11 @@ export function buildViewProjMatrix3x3(viewport, out = new Float32Array(9)) {
     const ty = 1 - (2 * offsetY) / h;
 
     // Column-major 3x3:
-    out[0] = sx;  out[1] = 0;   out[2] = 0;
-    out[3] = 0;   out[4] = sy;  out[5] = 0;
+    // Vista girada (viewport.rotation): tela = R(-rotation) aplicado ao mundo antes da escala.
+    const c = Math.cos(viewport.rotation || 0);
+    const sn = Math.sin(viewport.rotation || 0);
+    out[0] = sx * c;   out[1] = -sy * sn; out[2] = 0;
+    out[3] = sx * sn;  out[4] = sy * c;   out[5] = 0;
     out[6] = tx;  out[7] = ty;  out[8] = 1;
     return out;
 }

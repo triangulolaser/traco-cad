@@ -126,3 +126,4 @@ test('Ribbon: menu Ordem com as nove opções no desktop', () => {
     }
     assert.ok(desktop.includes('data-cad-command="HATCHTOBACK"'));
 });
+

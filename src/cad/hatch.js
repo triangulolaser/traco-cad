@@ -409,14 +409,17 @@ export function hatchPath(entity, worldToScreen, ctxPath) {
                 ctxPath.lineTo(b.x, b.y);
             } else {
                 const center = worldToScreen(c.center);
-                const r = distance(worldToScreen(c.center), worldToScreen(polar(c.center, 0, c.radius)));
+                const zero = worldToScreen(polar(c.center, 0, c.radius));
+                const r = distance(center, zero);
+                // Ângulo 0 do mundo na tela: 0 na vista normal, -giro com a vista girada.
+                const phi0 = Math.atan2(zero.y - center.y, zero.x - center.x);
                 const startPoint = worldToScreen(polar(c.center, c.start, c.radius));
                 if (i === 0) ctxPath.moveTo(startPoint.x, startPoint.y);
                 // Sentido de percurso do laço: bulge positivo = anti-horário no mundo = horário na tela.
                 const vertex = loop.vertices[c.index ?? i];
                 const ccwWorld = (vertex?.bulge ?? 0) > 0;
-                if (ccwWorld) ctxPath.arc(center.x, center.y, r, -c.start, -c.end, true);
-                else ctxPath.arc(center.x, center.y, r, -c.end, -c.start, false);
+                if (ccwWorld) ctxPath.arc(center.x, center.y, r, phi0 - c.start, phi0 - c.end, true);
+                else ctxPath.arc(center.x, center.y, r, phi0 - c.end, phi0 - c.start, false);
             }
         });
         ctxPath.closePath();

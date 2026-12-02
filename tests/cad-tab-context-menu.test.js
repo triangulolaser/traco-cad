@@ -578,7 +578,7 @@ test('ENTER no diálogo de alterações não salvas confirma Salvar; setas troca
 });
 
 test('diálogo de alterações não salvas: trocar nome ou tipo salva com SAVEAS nesses dados', async () => {
-    const run = async ({ name, format, enterOn = 'button' }) => {
+    const run = async ({ name, format, withLayouts = false, native = false, enterOn = 'button' }) => {
         const oldDoc = globalThis.document;
         const keyListeners = [];
         const buttons = ['cancel', 'discard', 'save'].map((action) => {
@@ -587,7 +587,7 @@ test('diálogo de alterações não salvas: trocar nome ou tipo salva com SAVEAS
             return btn;
         });
         const nameInput = { tagName: 'INPUT', value: '' };
-        const formatSelect = { tagName: 'SELECT', value: 'dxf' };
+        const formatSelect = { tagName: 'SELECT', value: '' };
         let html = '';
         const fakeDoc = {
             activeElement: null,
@@ -595,7 +595,7 @@ test('diálogo de alterações não salvas: trocar nome ou tipo salva com SAVEAS
             removeEventListener: (type, fn) => { const i = keyListeners.indexOf(fn); if (i >= 0) keyListeners.splice(i, 1); },
             createElement: () => {
                 const overlay = createMockElement('div');
-                Object.defineProperty(overlay, 'innerHTML', { set(v) { html = v; }, get() { return html; } });
+                Object.defineProperty(overlay, 'innerHTML', { set(v) { html = v; formatSelect.value = v.match(/<option value="([^"]+)" selected>/)?.[1]; }, get() { return html; } });
                 overlay.remove = () => {};
                 overlay.querySelectorAll = (sel) => (sel === '[data-cad-confirm-action]' ? buttons : []);
                 overlay.querySelector = (sel) => ({ '[data-cad-save-name]': nameInput, '[data-cad-save-format]': formatSelect }[sel] ?? null);
@@ -605,14 +605,23 @@ test('diálogo de alterações não salvas: trocar nome ou tipo salva com SAVEAS
         globalThis.document = fakeDoc;
         try {
             const { manager, editor } = dirtyFixture();
+            manager.tabs[0].session.history.present.name = native ? 'peca.traco' : 'peca.DXF';
+            manager.tabs[0].session.history.commit('Edição', { ...manager.tabs[0].session.history.present });
+            if (withLayouts) manager.tabs[0].session.history.present.layouts = [{name: 'Folha 1'}];
             manager.root = createMockElement('div');
             manager.root.querySelectorAll = () => [];
             const commands = [];
             editor.runCommand = async (cmd, args) => { commands.push([cmd, args]); };
             const pending = manager.closeCurrent();
             await new Promise((r) => setImmediate(r));
-            assert.match(html, /<option value="dxf" selected>DXF<\/option>/);
-            assert.match(html, /<option value="dwg">DWG<\/option>/);
+            if (withLayouts) {
+                assert.equal(formatSelect.value, native ? 'traco' : 'dxf');
+                assert.match(html, /DXF \(cópia do modelo, sem folhas\)/);
+                assert.doesNotMatch(html, /value="dwg"/);
+            } else {
+                assert.match(html, /<option value="dxf" selected>DXF<\/option>/);
+                assert.match(html, /<option value="dwg">DWG<\/option>/);
+            }
             const stem = nameInput.value;
             if (name !== undefined) nameInput.value = name;
             if (format !== undefined) formatSelect.value = format;
@@ -627,6 +636,12 @@ test('diálogo de alterações não salvas: trocar nome ou tipo salva com SAVEAS
             globalThis.document = oldDoc;
         }
     };
+    const copy = await run({ withLayouts: true });
+    assert.deepEqual(copy.commands, [['SAVEAS', [{ name: copy.stem, format: 'dxf', modelCopy: true }]]]);
+    const preserve = await run({ withLayouts: true, format: 'traco' });
+    assert.deepEqual(preserve.commands, [['SAVE', undefined]]);
+    const native = await run({ withLayouts: true, native: true });
+    assert.deepEqual(native.commands, [['SAVE', undefined]]);
     const same = await run({});
     assert.deepEqual(same.commands, [['SAVE', undefined]], 'sem troca continua no SAVE');
     const renamed = await run({ name: 'Flange 3mm', enterOn: 'input' });

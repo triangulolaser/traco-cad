@@ -660,3 +660,23 @@ test('edição durante otimização da foto não é marcada salva nem entra no a
         assert.equal(JSON.parse(content).anotacoes.some(e=>e.type==='line'),false);
     } finally {globalThis.Image=previousImage;globalThis.document=previousDocument;}
 });
+
+test('SAVEAS DXF do modal grava cópia do modelo sem limpar alterações nas folhas', async () => {
+    const { parseDxf } = await import('../src/cad/dxf.js');
+    const modelLine = { type: 'line', start: { x: 0, y: 0 }, end: { x: 31, y: 0 }, layer: '0' };
+    const sheetLine = { ...modelLine, end: { x: 99, y: 0 } };
+    const history = new History({ ...createDocument(), name: 'peca.dxf' });
+    history.commit('editar', { ...history.present, entities: [modelLine], layouts: [{ name: 'Folha', entities: [sheetLine] }] });
+    const output = [];
+    const editor = {
+        history, doc: { ...history.present, entities: [sheetLine] }, log() {},
+        downloadText: (...args) => output.push(args),
+    };
+    await COMMANDS.SAVEAS.run(editor, [{ name: 'peca', format: 'dxf', modelCopy: true }]);
+    assert.equal(output.length, 1);
+    assert.equal(output[0][1], 'peca-modelo.dxf');
+    assert.deepEqual(parseDxf(output[0][0]).entities.map(e => e.end.x), [31]);
+    assert.equal(history.isDirty(), true);
+    assert.equal(history.present.layouts[0].entities[0], sheetLine);
+    assert.equal(history.present.name, 'peca.dxf');
+});

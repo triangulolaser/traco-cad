@@ -1,6 +1,7 @@
 import { attachLocalFontPicker } from './local-font-picker.js';
 import { FONT_FAMILIES, canvasFont, fontEm, fontFamily, LINE_SPACING, ensureFont } from './fonts.js';
 import { addEntities, replaceEntities, isEntityEditable } from './document.js';
+import { entityBox, boxIsEmpty } from './geometry.js';
 
 function escapeHtml(text) {
     return String(text ?? '')
@@ -15,11 +16,71 @@ let activeOverlay = null;
 let activeInline = null;
 let activeOverlayEscape = null;
 let activeOnClose = null;
+let activeViewTwist = null;
+
+const VIEW_KEYS = ['scale', 'originX', 'originY', 'rotation'];
+
+/** Grau normalizado em (-180, 180]. */
+function normalizeDegrees(deg) {
+    const n = ((deg % 360) + 360) % 360;
+    return n > 180 ? n - 360 : n;
+}
+
+/**
+ * Como no BricsCAD: texto inclinado é editado com a vista girada para ele ficar na horizontal.
+ * A vista original volta ao confirmar ou cancelar.
+ */
+function twistViewForText(editor, entity, panel = null) {
+    const viewport = editor.viewport;
+    const deg = normalizeDegrees(Number(entity.rotation) || 0);
+    if (!viewport || typeof viewport.setRotation !== 'function' || Math.abs(deg) < 1e-6) return null;
+    const saved = Object.fromEntries(VIEW_KEYS.map(key => [key, viewport[key] ?? 0]));
+    const box = entity.position ? entityBox(entity) : null;
+    const hasBox = box && !boxIsEmpty(box);
+    const pivot = hasBox ? { x: (box.minX + box.maxX) / 2, y: (box.minY + box.maxY) / 2 } : entity.position;
+    viewport.setRotation((viewport.rotation || 0) + (deg * Math.PI) / 180, pivot);
+    if (hasBox) keepTextVisible(editor, box, panel);
+    return { editor, history: editor.history, saved, zoomDepth: editor.zoomStack?.length ?? 0 };
+}
+
+/** Depois do giro, o texto pode sair da tela ou cair sob o painel: traz para a área livre. */
+function keepTextVisible(editor, box, panel) {
+    const viewport = editor.viewport;
+    const margin = 12;
+    let top = margin;
+    const canvasRect = editor.canvas?.getBoundingClientRect?.();
+    const panelRect = panel?.getBoundingClientRect?.();
+    if (canvasRect && panelRect && panelRect.bottom > canvasRect.top) top = Math.max(top, panelRect.bottom - canvasRect.top + margin);
+    const corners = [[box.minX, box.minY], [box.maxX, box.minY], [box.minX, box.maxY], [box.maxX, box.maxY]]
+        .map(([x, y]) => viewport.worldToScreen({ x, y }));
+    const xs = corners.map(p => p.x), ys = corners.map(p => p.y);
+    const minX = Math.min(...xs), maxX = Math.max(...xs), minY = Math.min(...ys), maxY = Math.max(...ys);
+    if (minX >= margin && maxX <= viewport.width - margin && minY >= top && maxY <= viewport.height - margin) return;
+    const freeTop = Math.min(top, Math.max(margin, viewport.height - margin - (maxY - minY)));
+    viewport.pan(viewport.width / 2 - (minX + maxX) / 2, (freeTop + viewport.height - margin) / 2 - (minY + maxY) / 2);
+}
+
+function restoreTwistedView() {
+    const twist = activeViewTwist;
+    activeViewTwist = null;
+    if (!twist) return;
+    // Trocou de aba no meio da edição: a vista da outra aba já foi aplicada sem giro.
+    if (twist.editor.history !== twist.history) return;
+    Object.assign(twist.editor.viewport, twist.saved);
+    if (Array.isArray(twist.editor.zoomStack)) twist.editor.zoomStack.length = Math.min(twist.editor.zoomStack.length, twist.zoomDepth);
+    twist.editor.invalidate?.();
+}
+
+/** Vista sem o giro temporário da edição de texto (para guardar a sessão da aba). */
+export function untwistedView(editor) {
+    return activeViewTwist?.editor === editor ? { ...activeViewTwist.saved } : null;
+}
 
 export function closeTextEditorModal() {
     const onClose = activeOnClose;
     activeOnClose = null;
     onClose?.();
+    restoreTwistedView();
     activeInline?.close();
     if (activeOverlayEscape) {
         document.removeEventListener('keydown', activeOverlayEscape, true);
@@ -305,6 +366,7 @@ export function openTextEditorModal(editor, source, options = {}) {
     });
     root.appendChild(overlay);
     activeOverlay = overlay;
+    activeViewTwist = twistViewForText(editor, entity.position ? entity : {...entity, position: {x: source.linePoint.x, y: source.linePoint.y + (editor.doc.dimStyle?.textGap ?? .9)}}, overlay.querySelector('.cad-text-editor-modal'));
     activeInline = {editor, entity: source, update, close: () => { activeInline = null; editor.invalidate(); }};
     update();
     editor.invalidate();
@@ -366,7 +428,8 @@ export function inlineTextGeometry(entity, viewport, width, lineCount) {
         const col = ((entity.attachmentPoint || 1) - 1) % 3;
         x = col === 0 ? 0 : -col * box / 2;
     }
-    return { ...anchor, offsetX: x, offsetY: y, px, height, rotation: -(entity.rotation || 0) };
+    const viewDeg = ((viewport.rotation || 0) * 180) / Math.PI;
+    return { ...anchor, offsetX: x, offsetY: y, px, height, rotation: viewDeg - (entity.rotation || 0) };
 }
 
 export function updateInlineTextEditor(editor) {

@@ -35,6 +35,16 @@ function showBanner(html, actions = []) {
     }
 }
 
+function setBrandUpdate(available) {
+    const brand = document.querySelector('[data-desktop-update-brand]');
+    if (!brand) return;
+    brand.disabled = !available;
+    brand.classList.toggle('is-update-available', available);
+    brand.title = available ? 'Nova versão disponível. Clique para ver a atualização.' : 'Traço · CAD 2D Desktop';
+    if (available) brand.setAttribute('aria-label', 'Traço: nova versão disponível');
+    else brand.removeAttribute('aria-label');
+}
+
 function hideBanner() {
     banner?.remove();
     banner = null;
@@ -142,6 +152,7 @@ export async function checkForDesktopUpdate({ manual = false } = {}) {
         return;
     }
     busy = false;
+    setBrandUpdate(Boolean(update));
     if (!update) {
         if (manual) showBanner('O Traço já está na versão mais recente.', [{ label: 'Fechar', onClick: hideBanner }]);
         return;
@@ -164,7 +175,7 @@ export async function checkForDesktopUpdate({ manual = false } = {}) {
 
 export function initDesktopUpdates() {
     document.addEventListener('click', (event) => {
-        if (event.target.closest('[data-desktop-update-check]')) {
+        if (event.target.closest('[data-desktop-update-check], [data-desktop-update-brand]:not(:disabled)')) {
             checkForDesktopUpdate({ manual: true });
         }
     });

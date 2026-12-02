@@ -137,10 +137,18 @@ function textAnchorX(entity, scale) {
     return boxLeft;
 }
 
+// Somente traços opacos podem sobrepor a cena sem duplicar transparência/preenchimento.
+export function supportsOverlayHover(entity) {
+    return Boolean(entity && ['line', 'circle', 'arc', 'polyline', 'ellipse', 'spline', 'xline', 'ray'].includes(entity.type));
+}
+
 export class Renderer {
-    constructor(canvas, viewport, { webglCanvas = null } = {}) {
+    constructor(canvas, viewport, { webglCanvas = null, overlayCanvas = null } = {}) {
         this.canvas = canvas;
         this.ctx = canvas.getContext('2d');
+        this.sceneCtx = this.ctx;
+        this.overlayCanvas = overlayCanvas;
+        this.overlayCtx = overlayCanvas?.getContext('2d') ?? null;
         this.viewport = viewport;
         this.dpr = 1;
         this.theme = THEMES.dark;
@@ -168,196 +176,230 @@ export class Renderer {
         this.canvas.height = Math.round(height * dpr);
         this.canvas.style.width = `${width}px`;
         this.canvas.style.height = `${height}px`;
+        if (this.overlayCanvas) {
+            this.overlayCanvas.width = this.canvas.width;
+            this.overlayCanvas.height = this.canvas.height;
+            this.overlayCanvas.style.width = `${width}px`;
+            this.overlayCanvas.style.height = `${height}px`;
+        }
         this.viewport.resize(width, height);
     }
 
     // state: { doc, selection:Set, preview:[], rubber:{from,to}, snap:{mode,point}, cursor, window:{a,b,crossing}, showGrid, showCrosshair, hover }
-    draw(state) {
-        const { ctx, viewport } = this;
+    draw(state, { overlayOnly = false } = {}) {
+        let ctx = this.sceneCtx;
+        const { viewport } = this;
         this.currentDimStyle = state.dimStyle;
         this.currentDoc=state.doc;
-        ctx.save();
-        ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
-        ctx.fillStyle = this.theme.background;
-        ctx.fillRect(0, 0, viewport.width, viewport.height);
-
         const isExperimentalLxds = Boolean(
             state.doc?.sourceFormat === 'lxds' ||
             state.doc?.layers?.some((l) => l.name === 'LXDS') ||
             /\.lxds/i.test(state.doc?.name ?? '')
         );
-        if (isExperimentalLxds) this.drawLxdsBackgroundWatermark();
+        if (!overlayOnly || !this.overlayCtx) {
+            ctx.save();
+            ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+            ctx.fillStyle = this.theme.background;
+            ctx.fillRect(0, 0, viewport.width, viewport.height);
 
-        if (state.showGrid) this.drawGrid();
-        this.drawAxes();
-        if (state.layout) this.drawLayoutReferences(state.layout, state.model, ctx);
+            if (isExperimentalLxds) this.drawLxdsBackgroundWatermark();
 
-        const visible = viewport.visibleBox?.() ?? box;
-        const spatial = state.doc ? getDocumentSpatialIndex(state.doc) : null;
-        const entities = spatial ? spatial.search(visible) : visibleEntities(state.doc);
-        const hidden = state.hiddenIds ?? new Set();
-        const webglActive = Boolean(this.webglSurface?.isSupported() && state.useWebGL !== false && !state.dashedHover && !state.layout && hidden.size === 0);
-        if (webglActive && state.doc) {
-            this.webglSurface.renderFrame(state.doc, viewport, {
-                theme: this.theme,
-                displayColorFn: (hex) => this.entityDisplayColor(hex),
-            });
-        }
-        // Camadas fixas: imagens raster, depois vetores, depois hachura/texto/cota, e seleção/hover por cima de tudo
-        // (a imagem escaneada não cobre a linha em hover). Dentro de cada camada vale a ordem do documento
-        // (DRAWORDER); vetores consecutivos com o mesmo estilo viram um único stroke.
-        const images = [];
-        const vectors = [];
-        const deferred = [];
-        const highlighted = [];
-        entities.forEach((entity) => {
-            if (hidden.has(entity.id)) return;
-            const layer = layerOf(state.doc, entity.layer);
-            if (layer && !layer.visible) return;
-            const box = entityBox(entity);
-            const selected = state.selection.has(entity.id);
-            const hovered = state.hover === entity.id;
+            if (state.showGrid) this.drawGrid();
+            this.drawAxes();
+            if (state.layout) this.drawLayoutReferences(state.layout, state.model, ctx);
 
-            // Sub-pixel culling adaptativo no zoom afastado (LOD):
-            // Entidades que não estão selecionadas ou em hover e cujo envelope em tela é sub-pixel (<0.4px para vetores, <0.75px para texto)
-            // são descartadas para evitar engasgos e saturação da fila de renderização.
-            if (!selected && !hovered) {
-                if (entity.type === 'text') {
-                    const px = (entity.height || 2.5) * viewport.scale;
-                    if (px < 0.75) return;
-                } else if (entity.type === 'point') {
-                    const p = entity.position ?? entity.point;
-                    if (!p || !pointInBox(p, visible)) return;
+            const visible = viewport.visibleBox?.() ?? box;
+            const spatial = state.doc ? getDocumentSpatialIndex(state.doc) : null;
+            const entities = spatial ? spatial.search(visible) : visibleEntities(state.doc);
+            const hidden = state.hiddenIds ?? new Set();
+            const webglActive = Boolean(this.webglSurface?.isSupported() && state.useWebGL !== false && !state.dashedHover && !state.layout && hidden.size === 0);
+            if (webglActive && state.doc) {
+                this.webglSurface.renderFrame(state.doc, viewport, {
+                    theme: this.theme,
+                    displayColorFn: (hex) => this.entityDisplayColor(hex),
+                });
+            }
+            // Camadas fixas: imagens raster, depois vetores, depois hachura/texto/cota, e seleção/hover por cima de tudo
+            // (a imagem escaneada não cobre a linha em hover). Dentro de cada camada vale a ordem do documento
+            // (DRAWORDER); vetores consecutivos com o mesmo estilo viram um único stroke.
+            const images = [];
+            const vectors = [];
+            const deferred = [];
+            const highlighted = [];
+            entities.forEach((entity) => {
+                if (hidden.has(entity.id)) return;
+                const layer = layerOf(state.doc, entity.layer);
+                if (layer && !layer.visible) return;
+                const box = entityBox(entity);
+                const selected = state.selection.has(entity.id);
+                const hovered = state.hover === entity.id && (state.dashedHover || !this.overlayCtx || !supportsOverlayHover(entity));
+
+                // Sub-pixel culling adaptativo no zoom afastado (LOD):
+                // Entidades que não estão selecionadas ou em hover e cujo envelope em tela é sub-pixel (<0.4px para vetores, <0.75px para texto)
+                // são descartadas para evitar engasgos e saturação da fila de renderização.
+                if (!selected && !hovered) {
+                    if (entity.type === 'text') {
+                        const px = (entity.height || 2.5) * viewport.scale;
+                        if (px < 0.75) return;
+                    } else if (entity.type === 'point') {
+                        const p = entity.position ?? entity.point;
+                        if (!p || !pointInBox(p, visible)) return;
+                    } else if (entity.type !== 'line') {
+                        // Um segmento curto pode fazer parte de um contorno grande.
+                        const screenW = (box.maxX - box.minX) * viewport.scale;
+                        const screenH = (box.maxY - box.minY) * viewport.scale;
+                        if (screenW < 0.4 && screenH < 0.4) return;
+                    }
+                }
+
+                const style = this.entityStyle(entity, state, selected, hovered);
+                const lineType = entity.lineType && entity.lineType !== 'bylayer' ? entity.lineType : layer?.lineType ?? 'CONTINUOUS';
+
+                // Batching para primitivas vetoriais regulares (linhas, círculos, arcos, polilinhas não selecionadas)
+                if (!selected && !hovered && ['line', 'circle', 'arc', 'polyline'].includes(entity.type)) {
+                    if (webglActive && !(entity.constantWidth > 0)) return;
+                    vectors.push([entity, style, `${style.color}|${style.width}|${lineType}`]);
+                } else if (selected || hovered) {
+                    highlighted.push([entity, style]);
+                } else if (entity.type === 'image') {
+                    images.push([entity, style]);
                 } else {
-                    const screenW = (box.maxX - box.minX) * viewport.scale;
-                    const screenH = (box.maxY - box.minY) * viewport.scale;
-                    if (screenW < 0.4 && screenH < 0.4) return;
+                    deferred.push([entity, style]);
+                }
+            });
+            // O índice espacial devolve na ordem da árvore; a sobreposição segue a ordem do documento (DRAWORDER).
+            if (spatial) {
+                const rank = drawOrderRank(state.doc);
+                const byOrder = (x, y) => (rank.get(x[0].id) ?? 0) - (rank.get(y[0].id) ?? 0);
+                for (const list of [images, vectors, deferred, highlighted]) if (list.length > 1) list.sort(byOrder);
+            }
+            images.forEach(([entity, style]) => this.drawEntity(entity, style));
+
+            let batch = null;
+            const flush = () => {
+                if (!batch) return;
+                ctx.save();
+                ctx.strokeStyle = batch.color;
+                ctx.lineWidth = batch.width;
+                ctx.setLineDash(batch.dash ?? []);
+                ctx.lineJoin = 'round';
+                ctx.lineCap = 'round';
+                ctx.beginPath();
+                const clip = dashClipFor(batch.dash, viewport, batch.width);
+                batch.curves.forEach((curve) => this.pathCurve(curve, clip));
+                ctx.stroke();
+                ctx.restore();
+                batch = null;
+            };
+            for (let i = 0; i < vectors.length; i++) {
+                const [, style, key] = vectors[i];
+                if (batch && batch.key !== key) flush();
+                if (!batch) batch = { key, color: style.color, width: style.width, dash: style.dash, curves: [] };
+                const curves = entityCurves(vectors[i][0]);
+                for (let c = 0; c < curves.length; c++) batch.curves.push(curves[c]);
+            }
+            flush();
+            deferred.forEach(([entity, style]) => this.drawEntity(entity, style));
+            highlighted.forEach(([entity, style]) => this.drawEntity(entity, style));
+
+            ctx.restore();
+        }
+
+        // Interação em canvas transparente: o mouse ocioso não repinta o desenho.
+        ctx = this.overlayCtx ?? this.sceneCtx;
+        this.ctx = ctx;
+        ctx.save();
+        try {
+            ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+            if (this.overlayCtx) ctx.clearRect(0, 0, viewport.width, viewport.height);
+            if (this.overlayCtx && state.hover && !state.dashedHover && !state.selection.has(state.hover)) {
+                const entity = state.doc.entities.find((item) => item.id === state.hover);
+                if (supportsOverlayHover(entity) && isEntityShown(state.doc, entity) && !state.hiddenIds?.has(entity.id)) {
+                    this.drawEntity(entity, this.entityStyle(entity, state, false, true));
                 }
             }
-
-            const lineType = entity.lineType && entity.lineType !== 'bylayer' ? entity.lineType : layer?.lineType ?? 'CONTINUOUS';
-            const lineWeight = entity.lineWeight ?? layer?.lineWeight ?? 0;
-            const baseWidth = entity.constantWidth > 0
-                ? Math.max(1, entity.constantWidth * viewport.scale)
-                : (lineWeight > 0 ? Math.max(1, (lineWeight / 100) * 3.2) : 1.2);
-            const style = {
-                color: this.entityDisplayColor(entityColor(entity, state.doc)),
-                width: selected ? baseWidth + 0.8 : hovered ? baseWidth + 0.6 : baseWidth,
-                dashed: selected || Boolean(hovered && state.dashedHover),
-                dash: this.dashFor(lineType),
-                alpha: 1,
-            };
-
-            // Batching para primitivas vetoriais regulares (linhas, círculos, arcos, polilinhas não selecionadas)
-            if (!selected && !hovered && ['line', 'circle', 'arc', 'polyline'].includes(entity.type)) {
-                if (webglActive && !(entity.constantWidth > 0)) return;
-                vectors.push([entity, style, `${style.color}|${style.width}|${lineType}`]);
-            } else if (selected || hovered) {
-                highlighted.push([entity, style]);
-            } else if (entity.type === 'image') {
-                images.push([entity, style]);
-            } else {
-                deferred.push([entity, style]);
+            // Originais escondidos pelo mover/girar/escalar: tracejados e apagados no lugar, como o fantasma da alça.
+            if (state.ghostIds?.size && state.doc) {
+                state.doc.entities.forEach((entity) => {
+                    if (!state.ghostIds.has(entity.id)) return;
+                    if (!isEntityShown(state.doc, entity)) return;
+                    this.drawEntity(entity, { color: this.entityDisplayColor(entityColor(entity, state.doc)), width: 1, dashed: true, alpha: 0.45 });
+                });
             }
-        });
-        // O índice espacial devolve na ordem da árvore; a sobreposição segue a ordem do documento (DRAWORDER).
-        if (spatial) {
-            const rank = drawOrderRank(state.doc);
-            const byOrder = (x, y) => (rank.get(x[0].id) ?? 0) - (rank.get(y[0].id) ?? 0);
-            for (const list of [images, vectors, deferred, highlighted]) if (list.length > 1) list.sort(byOrder);
-        }
-        images.forEach(([entity, style]) => this.drawEntity(entity, style));
 
-        let batch = null;
-        const flush = () => {
-            if (!batch) return;
-            ctx.save();
-            ctx.strokeStyle = batch.color;
-            ctx.lineWidth = batch.width;
-            ctx.setLineDash(batch.dash ?? []);
-            ctx.lineJoin = 'round';
-            ctx.lineCap = 'round';
-            ctx.beginPath();
-            const clip = dashClipFor(batch.dash, viewport, batch.width);
-            batch.curves.forEach((curve) => this.pathCurve(curve, clip));
-            ctx.stroke();
-            ctx.restore();
-            batch = null;
-        };
-        for (let i = 0; i < vectors.length; i++) {
-            const [, style, key] = vectors[i];
-            if (batch && batch.key !== key) flush();
-            if (!batch) batch = { key, color: style.color, width: style.width, dash: style.dash, curves: [] };
-            const curves = entityCurves(vectors[i][0]);
-            for (let c = 0; c < curves.length; c++) batch.curves.push(curves[c]);
-        }
-        flush();
-        deferred.forEach(([entity, style]) => this.drawEntity(entity, style));
-        highlighted.forEach(([entity, style]) => this.drawEntity(entity, style));
+            // Original da entidade sob alça: tracejado e apagado, para ver de onde o traço saiu.
+            if (state.gripGhost) {
+                const color = this.entityDisplayColor(entityColor(state.gripGhost, state.doc));
+                this.drawEntity(state.gripGhost, { color, width: 1, dashed: true, alpha: 0.45 });
+            }
 
-        // Originais escondidos pelo mover/girar/escalar: tracejados e apagados no lugar, como o fantasma da alça.
-        if (state.ghostIds?.size && state.doc) {
-            state.doc.entities.forEach((entity) => {
-                if (!state.ghostIds.has(entity.id)) return;
-                if (!isEntityShown(state.doc, entity)) return;
-                this.drawEntity(entity, { color: this.entityDisplayColor(entityColor(entity, state.doc)), width: 1, dashed: true, alpha: 0.45 });
+            if (state.offsetHint?.band) this.drawOffsetBand(state.offsetHint.band);
+
+            (state.preview ?? []).forEach((entity) => {
+                if (entity.offsetPreview) {
+                    this.drawEntity(entity, { color: this.theme.offsetAccent, width: 2, dashed: true, alpha: 1 });
+                    return;
+                }
+                const color = entity.rotationGuide ? this.theme.snap : entity.dimGuide ? this.theme.dimGuide : entity.color && entity.color !== 'bylayer' ? this.entityDisplayColor(entityColor(entity, state.doc)) : this.theme.preview;
+                this.drawEntity(entity, { color, width: entity.rotationGuide ? 3 : entity.dimGuide ? 1 : 1.2, dashed: false, alpha: 0.9 });
             });
-        }
 
-        // Original da entidade sob alça: tracejado e apagado, para ver de onde o traço saiu.
-        if (state.gripGhost) {
-            const color = this.entityDisplayColor(entityColor(state.gripGhost, state.doc));
-            this.drawEntity(state.gripGhost, { color, width: 1, dashed: true, alpha: 0.45 });
-        }
+            if (state.offsetHint?.arrows?.length) this.drawOffsetArrows(state.offsetHint.arrows);
 
-        if (state.offsetHint?.band) this.drawOffsetBand(state.offsetHint.band);
+            if (gripsVisible(state.selection.size, Boolean(state.commandActive))) state.selection.forEach((id) => {
+                let entity = state.doc.entities.find((e) => e.id === id);
+                if (state.activeGrip && state.activeGrip.entityId === id) {
+                    const previewEntity = (state.preview ?? []).find((e) => e.id === id);
+                    if (previewEntity) entity = previewEntity;
+                }
+                if (entity) this.drawGrips(entity, state.hoverGrip, state.activeGrip);
+            });
 
-        (state.preview ?? []).forEach((entity) => {
-            if (entity.offsetPreview) {
-                this.drawEntity(entity, { color: this.theme.offsetAccent, width: 2, dashed: true, alpha: 1 });
-                return;
+            if (state.filletGrips?.length) this.drawFilletGrips(state.filletGrips, state.hoverGrip, state.activeGrip);
+            if (state.filletLabel) this.drawFilletLabel(state.filletLabel);
+
+            if (state.selection.size === 2 && !state.activeGrip && !state.rubber) {
+                const [a, b] = [...state.selection].map((id) => state.doc.entities.find((e) => e.id === id));
+                const measure = selectionMeasure(a, b);
+                if (measure && measure.distance > 1e-9) this.drawSelectionMeasure(measure);
             }
-            const color = entity.rotationGuide ? this.theme.snap : entity.dimGuide ? this.theme.dimGuide : entity.color && entity.color !== 'bylayer' ? this.entityDisplayColor(entityColor(entity, state.doc)) : this.theme.preview;
-            this.drawEntity(entity, { color, width: entity.rotationGuide ? 3 : entity.dimGuide ? 1 : 1.2, dashed: false, alpha: 0.9 });
-        });
 
-        if (state.offsetHint?.arrows?.length) this.drawOffsetArrows(state.offsetHint.arrows);
+            this.drawOrigin();
 
-        if (gripsVisible(state.selection.size, Boolean(state.commandActive))) state.selection.forEach((id) => {
-            let entity = state.doc.entities.find((e) => e.id === id);
-            if (state.activeGrip && state.activeGrip.entityId === id) {
-                const previewEntity = (state.preview ?? []).find((e) => e.id === id);
-                if (previewEntity) entity = previewEntity;
-            }
-            if (entity) this.drawGrips(entity, state.hoverGrip, state.activeGrip);
-        });
-
-        if (state.filletGrips?.length) this.drawFilletGrips(state.filletGrips, state.hoverGrip, state.activeGrip);
-        if (state.filletLabel) this.drawFilletLabel(state.filletLabel);
-
-        if (state.selection.size === 2 && !state.activeGrip && !state.rubber) {
-            const [a, b] = [...state.selection].map((id) => state.doc.entities.find((e) => e.id === id));
-            const measure = selectionMeasure(a, b);
-            if (measure && measure.distance > 1e-9) this.drawSelectionMeasure(measure);
+            if (state.tracking) this.drawTracking(state.tracking);
+            if (state.rubber) this.drawRubber(state.rubber.from, state.rubber.to);
+            if (state.window) this.drawWindow(state.window);
+            if (state.centerHint) this.drawCenterHint(state.centerHint);
+            if (state.snap) this.drawSnap(state.snap);
+            if (state.showCrosshair && state.cursor) this.drawCrosshair(state.cursor, Boolean(state.snap), state.crosshairMode);
+            if (state.collaborators && state.collaborators.length > 0) this.drawCollaborators(state.collaborators, state.doc);
+            if (isExperimentalLxds) this.drawLxdsHeaderBadge();
+            const isCdr = Boolean(state.doc?.sourceFormat === 'cdr' || /\.cdr$/i.test(state.doc?.name ?? ''));
+            if (isCdr) this.drawCdrHeaderBadge();
+            const isElmt = Boolean(state.doc?.sourceFormat === 'elmt' || /\.elmt$/i.test(state.doc?.name ?? ''));
+            if (isElmt) this.drawElmtHeaderBadge();
+            const isQet = Boolean(state.doc?.sourceFormat === 'qet' || /\.qet$/i.test(state.doc?.name ?? ''));
+            if (isQet) this.drawQetHeaderBadge();
+        } finally {
+            ctx.restore();
+            this.ctx = this.sceneCtx;
         }
+    }
 
-        this.drawOrigin();
-
-        if (state.tracking) this.drawTracking(state.tracking);
-        if (state.rubber) this.drawRubber(state.rubber.from, state.rubber.to);
-        if (state.window) this.drawWindow(state.window);
-        if (state.centerHint) this.drawCenterHint(state.centerHint);
-        if (state.snap) this.drawSnap(state.snap);
-        if (state.showCrosshair && state.cursor) this.drawCrosshair(state.cursor, Boolean(state.snap), state.crosshairMode);
-        if (state.collaborators && state.collaborators.length > 0) this.drawCollaborators(state.collaborators, state.doc);
-        if (isExperimentalLxds) this.drawLxdsHeaderBadge();
-        const isCdr = Boolean(state.doc?.sourceFormat === 'cdr' || /\.cdr$/i.test(state.doc?.name ?? ''));
-        if (isCdr) this.drawCdrHeaderBadge();
-        const isElmt = Boolean(state.doc?.sourceFormat === 'elmt' || /\.elmt$/i.test(state.doc?.name ?? ''));
-        if (isElmt) this.drawElmtHeaderBadge();
-        const isQet = Boolean(state.doc?.sourceFormat === 'qet' || /\.qet$/i.test(state.doc?.name ?? ''));
-        if (isQet) this.drawQetHeaderBadge();
-        ctx.restore();
+    entityStyle(entity, state, selected, hovered) {
+        const layer = layerOf(state.doc, entity.layer);
+        const lineType = entity.lineType && entity.lineType !== 'bylayer' ? entity.lineType : layer?.lineType ?? 'CONTINUOUS';
+        const lineWeight = entity.lineWeight ?? layer?.lineWeight ?? 0;
+        const baseWidth = entity.constantWidth > 0
+            ? Math.max(1, entity.constantWidth * this.viewport.scale)
+            : (lineWeight > 0 ? Math.max(1, (lineWeight / 100) * 3.2) : 1.2);
+        return {
+            color: this.entityDisplayColor(entityColor(entity, state.doc)),
+            width: selected ? baseWidth + 0.8 : hovered ? baseWidth + 0.6 : baseWidth,
+            dashed: selected || Boolean(hovered && state.dashedHover),
+            dash: this.dashFor(lineType),
+            alpha: 1,
+        };
     }
 
     drawGrid() {
@@ -373,6 +415,19 @@ export class Renderer {
             const startY = Math.floor(box.minY / step) * step;
             const maxLines = 400;
             let count = 0;
+            if (viewport.rotation) {
+                // Vista girada: a grade acompanha o mundo, então cada linha vai de borda a borda da caixa visível.
+                const line = (p, q) => {
+                    const a = viewport.worldToScreen(p), b = viewport.worldToScreen(q);
+                    ctx.moveTo(a.x, a.y);
+                    ctx.lineTo(b.x, b.y);
+                };
+                for (let x = startX; x <= box.maxX && count < maxLines; x += step, count += 1) line({ x, y: box.minY }, { x, y: box.maxY });
+                count = 0;
+                for (let y = startY; y <= box.maxY && count < maxLines; y += step, count += 1) line({ x: box.minX, y }, { x: box.maxX, y });
+                ctx.stroke();
+                return;
+            }
             for (let x = startX; x <= box.maxX && count < maxLines; x += step, count += 1) {
                 const s = viewport.worldToScreen({ x, y: 0 });
                 ctx.moveTo(Math.round(s.x) + 0.5, 0);
@@ -408,11 +463,18 @@ export class Renderer {
             return;
         }
 
-        const ox = Math.round(o.x) + 0.5;
-        const oy = Math.round(o.y) + 0.5;
+        let ox = Math.round(o.x) + 0.5;
+        let oy = Math.round(o.y) + 0.5;
 
         ctx.save();
         ctx.setLineDash([]);
+        if (viewport.rotation) {
+            // O ícone gira com a vista para X e Y continuarem apontando os eixos do mundo.
+            ctx.translate(o.x, o.y);
+            ctx.rotate(-viewport.rotation);
+            ox = 0;
+            oy = 0;
+        }
 
         const colorX = this.theme.originX || '#e2564f';
         const colorY = this.theme.originY || '#4fc46b';
@@ -623,6 +685,7 @@ export class Renderer {
     // Com clip (linha tracejada), só o trecho visível vai para o canvas; ver dash-clip.js.
     pathCurve(curve, clip = null) {
         const { ctx, viewport } = this;
+        if (viewport.rotation) return this.pathCurveRotated(curve, clip);
         const scale = viewport.scale;
         const ox = viewport.originX;
         const oy = viewport.originY;
@@ -662,12 +725,46 @@ export class Renderer {
         ctx.arc(cx, cy, r, -curve.start, -curve.end, true);
     }
 
+    // Mesmo traçado de pathCurve com a vista girada (edição de texto inclinado).
+    pathCurveRotated(curve, clip) {
+        const { ctx, viewport } = this;
+        if (curve.kind === 'segment') {
+            const a = viewport.worldToScreen(curve.a);
+            const b = viewport.worldToScreen(curve.b);
+            if (clip) {
+                pathDashedSegment(ctx, a.x, a.y, b.x, b.y, clip);
+                return;
+            }
+            ctx.moveTo(a.x, a.y);
+            ctx.lineTo(b.x, b.y);
+            return;
+        }
+        const c = viewport.worldToScreen(curve.center);
+        const r = curve.radius * viewport.scale;
+        if (curve.kind === 'circle') {
+            if (clip) {
+                pathDashedArc(ctx, c.x, c.y, r, 0, 1, Math.PI * 2, clip);
+                return;
+            }
+            ctx.moveTo(c.x + r, c.y);
+            ctx.arc(c.x, c.y, r, 0, Math.PI * 2);
+            return;
+        }
+        const start = viewport.screenAngle(curve.start);
+        if (clip) {
+            pathDashedArc(ctx, c.x, c.y, r, start, -1, arcSweep(curve.start, curve.end), clip);
+            return;
+        }
+        ctx.moveTo(c.x + Math.cos(start) * r, c.y + Math.sin(start) * r);
+        ctx.arc(c.x, c.y, r, start, viewport.screenAngle(curve.end), true);
+    }
+
     drawEllipse(entity, clip = null) {
         const { ctx, viewport } = this;
         const c = viewport.worldToScreen(entity.center);
         const majorLen = Math.hypot(entity.major.x, entity.major.y) * viewport.scale;
         const minorLen = majorLen * entity.ratio;
-        const rotation = -Math.atan2(entity.major.y, entity.major.x);
+        const rotation = viewport.screenAngle(Math.atan2(entity.major.y, entity.major.x));
         if (clip) {
             const full = ellipseIsFull(entity);
             const start = entity.start ?? 0;
@@ -692,6 +789,7 @@ export class Renderer {
         }
         const pts = entity._sampledPts;
         if (!pts || pts.length < 2) return;
+        if (viewport.rotation) return this.drawSplineRotated(entity, pts, style, clip);
 
         const scale = viewport.scale;
         const ox = viewport.originX;
@@ -737,6 +835,25 @@ export class Renderer {
         }
     }
 
+    drawSplineRotated(entity, pts, style, clip) {
+        const { ctx, viewport } = this;
+        const screenPts = pts.map((p) => viewport.worldToScreen(p));
+        if (clip) {
+            strokeDashedPolyline(ctx, screenPts, clip);
+        } else {
+            ctx.beginPath();
+            screenPts.forEach((p, i) => (i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
+            ctx.stroke();
+        }
+        if (style.dashed && entity.fitPoints) {
+            ctx.setLineDash([]);
+            entity.fitPoints.forEach((p) => {
+                const s = viewport.worldToScreen(p);
+                ctx.strokeRect(s.x - 3, s.y - 3, 6, 6);
+            });
+        }
+    }
+
     drawImage(entity, style) {
         const { ctx, viewport } = this;
         const img = loadImage(entity.src, () => { this.needsRedraw = true; this.onImageReady?.(); });
@@ -746,7 +863,7 @@ export class Renderer {
         const h = entity.height * viewport.scale;
         ctx.save();
         ctx.translate(p0.x, p0.y);
-        ctx.rotate(-((entity.rotation ?? 0) * Math.PI) / 180);
+        ctx.rotate(viewport.screenAngle(((entity.rotation ?? 0) * Math.PI) / 180));
         ctx.globalAlpha = (style.alpha ?? 1) * (entity.opacity ?? 1);
         if (img.complete && img.naturalWidth > 0) {
             if (entity.mirrored) {
@@ -787,12 +904,15 @@ export class Renderer {
     drawHatch(entity, style) {
         const { ctx, viewport } = this;
         const box = hatchBox(entity);
-        const a = viewport.worldToScreen({ x: box.minX, y: box.minY });
-        const b = viewport.worldToScreen({ x: box.maxX, y: box.maxY });
-        const left = Math.max(0, Math.min(a.x, b.x));
-        const right = Math.min(viewport.width, Math.max(a.x, b.x));
-        const top = Math.max(0, Math.min(a.y, b.y));
-        const bottom = Math.min(viewport.height, Math.max(a.y, b.y));
+        const corners = [
+            { x: box.minX, y: box.minY }, { x: box.maxX, y: box.maxY },
+            { x: box.minX, y: box.maxY }, { x: box.maxX, y: box.minY },
+        ].map((p) => viewport.worldToScreen(p));
+        const xs = corners.map((p) => p.x), ys = corners.map((p) => p.y);
+        const left = Math.max(0, Math.min(...xs));
+        const right = Math.min(viewport.width, Math.max(...xs));
+        const top = Math.max(0, Math.min(...ys));
+        const bottom = Math.min(viewport.height, Math.max(...ys));
         if (right <= left || bottom <= top || (right - left < 1.5 && bottom - top < 1.5)) return;
 
         const path = new Path2D();
@@ -879,7 +999,7 @@ export class Renderer {
         const p = viewport.worldToScreen(entity.position);
         ctx.save();
         ctx.translate(p.x, p.y);
-        ctx.rotate(-((entity.rotation ?? 0) * Math.PI) / 180);
+        ctx.rotate(viewport.screenAngle(((entity.rotation ?? 0) * Math.PI) / 180));
         if (entity.mirrored) ctx.scale(-1, 1);
         ctx.fillStyle = style.color;
         if (px < 3.5) {
@@ -988,7 +1108,7 @@ export class Renderer {
             ctx.fill();
             ctx.stroke();
             // Pequeno arco voltado para o canto, como ícone de concordância.
-            const toCorner = Math.atan2(-g.corner.bisector.y, g.corner.bisector.x) + Math.PI;
+            const toCorner = viewport.screenAngle(Math.atan2(g.corner.bisector.y, g.corner.bisector.x)) + Math.PI;
             ctx.beginPath();
             ctx.arc(s.x - Math.cos(toCorner) * 1.5, s.y - Math.sin(toCorner) * 1.5, r - 2.5, toCorner - Math.PI / 2.4, toCorner + Math.PI / 2.4);
             ctx.strokeStyle = isActive || isHover ? '#ffffff' : this.theme.grip;
@@ -1319,7 +1439,7 @@ export class Renderer {
     // ao passar por textura. Sem leitura de pixels (canvas sem getImageData), vale o tema.
     crosshairOnDark(s) {
         const fallback = this.theme.name === 'dark';
-        const { ctx } = this;
+        const ctx = this.sceneCtx ?? this.ctx;
         const dpr = this.dpr || 1;
         const half = 12;
         const x = Math.max(0, Math.round((s.x - half) * dpr));

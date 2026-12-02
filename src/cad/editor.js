@@ -6,7 +6,7 @@ import { usage } from '../usage-telemetry.js';
 // Implementa a máquina de prompts (ponto, seleção, número, texto, palavra-chave).
 
 import { Viewport } from './viewport.js';
-import { Renderer } from './renderer.js';
+import { Renderer, supportsOverlayHover } from './renderer.js';
 import { Terminal } from './terminal.js';
 import { History, createDocument, addEntities, removeEntities, updateEntities, replaceEntities, editableEntities, visibleEntities, entityColor, layerOf, isEntityEditable, isEntityShown, aciToHex, getDocumentSpatialIndex, ensureEntityIds } from './document.js';
 import { findSnap, findCenterHints, findOverrideSnap, parseSnapOverride, SNAP_OVERRIDE_PROMPTS, applyOrtho, applyPolar, applyAngleLock, findSoftAxis, defaultSnapSettings, SNAP_MODES } from './snaps.js';
@@ -18,7 +18,7 @@ import { parseDxf } from './dxf.js';
 import { readDxfFile } from './dxf-binary.js';
 import { kindOf } from './file-types.js';
 import { showCadErrorModal, hideCadErrorModal } from './error-modal.js';
-import { openTextEditorModal, closeTextEditorModal, isTextAnnotation, updateInlineTextEditor, inlineTextEntityId } from './text-editor.js';
+import { openTextEditorModal, closeTextEditorModal, isTextAnnotation, updateInlineTextEditor, inlineTextEntityId, untwistedView } from './text-editor.js';
 import { lxdsToEntities, looksLikeLxds, LXDS_TRAVEL_LAYER, LXDS_LEAD_LAYER } from './lxds.js';
 import { dimensionGeometry } from './dimensions.js';
 import { getFilletGrips, filletRadiusFromCursor, filletAtCorner, niceRadiusStep } from './fillet-grip.js';
@@ -131,7 +131,14 @@ export class Editor {
         this.stage = root.querySelector('[data-cad-stage]');
         this.terminal = new Terminal(root.querySelector('[data-cad-terminal]'));
         this.viewport = new Viewport();
-        this.renderer = new Renderer(this.canvas, this.viewport);
+        const overlayCanvas = this.canvas.ownerDocument?.createElement('canvas') ?? null;
+        if (overlayCanvas) {
+            overlayCanvas.className = 'cad-interaction-overlay';
+            overlayCanvas.setAttribute('aria-hidden', 'true');
+            Object.assign(overlayCanvas.style, { position: 'absolute', left: '0', top: '0', pointerEvents: 'none' });
+            this.canvas.after(overlayCanvas);
+        }
+        this.renderer = new Renderer(this.canvas, this.viewport, { overlayCanvas });
         this.renderer.onImageReady = () => this.invalidate();
         this.openLayerManager = options.openLayerManager ?? null;
         this.history = new History(createDocument());
@@ -334,7 +341,7 @@ export class Editor {
     getSession() {
         return {
             history: this.history,
-            viewport: (this.activeLayout && this.modelLayoutViewport) || { scale: this.viewport.scale, originX: this.viewport.originX, originY: this.viewport.originY },
+            viewport: (this.activeLayout && this.modelLayoutViewport) || (untwistedView(this) ?? { scale: this.viewport.scale, originX: this.viewport.originX, originY: this.viewport.originY, rotation: this.viewport.rotation || 0 }),
             memory: this.memory,
         };
     }
@@ -352,7 +359,7 @@ export class Editor {
         this.hoverGrip = null;
         this.preview = [];
         this.history = session.history;
-        if (session.viewport) Object.assign(this.viewport, session.viewport);
+        if (session.viewport) Object.assign(this.viewport, { rotation: 0 }, session.viewport);
         this.selection = new Set();
         this.zoomStack = [];
         setEntityContext({ dimStyle: this.doc.dimStyle });
@@ -459,7 +466,8 @@ export class Editor {
         return hideCadErrorModal(this.root);
     }
 
-    invalidate() {
+    invalidate(overlayOnly = false) {
+        if (!overlayOnly) this.sceneDirty = true;
         this.dirty = true;
     }
 
@@ -477,8 +485,10 @@ export class Editor {
             // Erro num quadro não pode matar o laço: sem o próximo requestAnimationFrame a tela congela.
             try {
                 if (this.dirty) {
+                    const overlayOnly = !this.sceneDirty;
                     this.dirty = false;
-                    this.render();
+                    this.sceneDirty = false;
+                    this.render({ overlayOnly });
                 }
             } catch (error) {
                 console.error(error);
@@ -515,7 +525,7 @@ export class Editor {
         this.onChange(this);
     }
 
-    render() {
+    render({ overlayOnly = false } = {}) {
         let preview = this.pending?.preview && this.cursorWorld ? safePreview(this.pending.preview, this.effectiveCursor()) : this.preview;
         if (this.drawing) preview = preview.map((e) => (e.dimGuide ? e : withDrawProps(e, this.drawProps)));
         // Cota provisória (vermelha) da entrada dinâmica junto ao que está sendo desenhado.
@@ -554,7 +564,7 @@ export class Editor {
             filletGrips: this.filletDrag ? [this.activeGrip] : (this.pending || this.activeGrip ? [] : this.getFilletSelectionGrips?.() ?? []),
             filletLabel: this.filletDrag?.label ?? null,
             collaborators: this.collaborators,
-        });
+        }, { overlayOnly });
         updateInlineTextEditor(this);
         this.updateDynInput?.();
         this.updateCoordinates();
@@ -1206,6 +1216,7 @@ export class Editor {
         });
 
         canvas.addEventListener('pointermove', (event) => {
+            const previousHover = this.hover;
             const screen = this.eventScreen(event);
             this.cursorScreen = screen;
             this.cursorWorld = this.viewport.screenToWorld(screen);
@@ -1237,7 +1248,11 @@ export class Editor {
                 this.hoverGrip = null;
             }
             this.hover = !this.pending || ['selection', 'entity', 'entityOrWindow', 'pointOrEntity'].includes(this.pending.mode) ? this.hitTest(this.cursorWorld, { filter: this.pending?.filter })?.id ?? null : null;
-            this.invalidate();
+            // Prévia/comando/alça podem mudar entidades escondidas. A interação ociosa é isolada.
+            const sceneHoverChanged = previousHover !== this.hover && [previousHover, this.hover].some(id =>
+                id && !supportsOverlayHover(this.doc.entities.find(entity => entity.id === id)));
+            if (this.pending || this.activeGrip || sceneHoverChanged) this.invalidate();
+            else this.invalidate(true);
         });
 
         canvas.addEventListener('pointerup', (event) => {
@@ -1688,6 +1703,11 @@ export class Editor {
         if (!pending) {
             const hit = this.hitTest(world);
             if (hit) {
+                if (!toggleKey(event) && isTextAnnotation(hit)) {
+                    const editing = inlineTextEntityId(this);
+                    if (editing && editing !== hit.id) closeTextEditorModal();
+                    this.deselectOtherTextAnnotations(hit.id);
+                }
                 // Ctrl alterna (Cmd no Mac): tira se já estava, põe se não estava.
                 if (toggleKey(event) && this.selection.has(hit.id)) this.selection.delete(hit.id);
                 else this.selection.add(hit.id);
@@ -2100,7 +2120,7 @@ export class Editor {
     }
 
     pushZoom() {
-        this.zoomStack.push({ scale: this.viewport.scale, originX: this.viewport.originX, originY: this.viewport.originY });
+        this.zoomStack.push({ scale: this.viewport.scale, originX: this.viewport.originX, originY: this.viewport.originY, rotation: this.viewport.rotation || 0 });
         if (this.zoomStack.length > 20) this.zoomStack.shift();
     }
 
@@ -2507,8 +2527,21 @@ export class Editor {
         return isEntityEditable(this.doc, entity);
     }
 
+    deselectOtherTextAnnotations(keepId) {
+        for (const entity of this.selectedEntities()) {
+            if (entity.id !== keepId && isTextAnnotation(entity)) this.selection.delete(entity.id);
+        }
+    }
+
     openTextEditor(entity) {
-        return openTextEditorModal(this, entity);
+        const panel = openTextEditorModal(this, entity);
+        if (panel) {
+            this.deselectOtherTextAnnotations(entity.id);
+            this.selection.add(entity.id);
+            this.invalidate();
+            this.onChange(this);
+        }
+        return panel;
     }
 }
 

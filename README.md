@@ -14,7 +14,7 @@ the drawings that go to the machines.
 
 | Field | Value |
 | --- | --- |
-| **Package / Version** | `traco-cad-desktop` (`0.3.89` in [package.json](package.json)) |
+| **Package / Version** | `traco-cad-desktop` (`0.3.93` in [package.json](package.json)) |
 | **Stack** | Plain ES6 JavaScript, HTML5 Canvas / WebGL, Vite `^6.2`, Tauri `~2.11` (Rust) |
 | **Platforms** | Windows, macOS (Apple Silicon & Intel), Linux (plus web dev mode) |
 | **Test Suite** | `node --test tests/*.test.js` |

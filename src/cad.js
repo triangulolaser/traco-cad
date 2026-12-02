@@ -2015,7 +2015,7 @@ function renderLayoutTabs(editor, strip) {
         strip.append(button);
     }
     const hint = document.createElement('span');
-    hint.textContent = t('Edição no papel. Vistas 2D de referência, sem sólidos 3D. Salve em .traco.');
+    hint.textContent = t('Edição no papel. Vistas de referência em 2D. Salve em .traco.');
     strip.append(hint);
     if (focused) strip.querySelector('[aria-pressed="true"]')?.focus();
 }
@@ -2032,7 +2032,8 @@ function askSaveBeforeClose(root, docName, format = 'dxf', nativeOnly = false) {
         return Promise.resolve({ action: window.confirm(t('Fechar "{name}" sem salvar?', { name })) ? 'discard' : 'cancel' });
     }
     const stem = name.replace(/\.(dxf|dwg|elmt|qet|svg|cdr|traco)$/i, '');
-    const formats = nativeOnly ? ['traco'] : ['dxf', 'dwg', ...(['elmt', 'qet', 'traco'].includes(format) ? [format] : [])];
+    const formats = nativeOnly ? ['traco', 'dxf'] : ['dxf', 'dwg', ...(['elmt', 'qet', 'traco'].includes(format) ? [format] : [])];
+    const defaultFormat = /\.dxf$/i.test(name) ? 'dxf' : format;
     root.querySelectorAll('[data-cad-confirm-modal]').forEach((el) => el.remove());
     const cleanName = name.replace(/[&<>"']/g, (c) => ({
         '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
@@ -2054,7 +2055,7 @@ function askSaveBeforeClose(root, docName, format = 'dxf', nativeOnly = false) {
             <div class="cad-save-target">
                 <label class="cad-save-target-name"><span>${tr('Nome')}</span><input type="text" data-cad-save-name spellcheck="false" autocomplete="off"></label>
                 <label class="cad-save-target-format"><span>${tr('Tipo')}</span><select data-cad-save-format>
-                    ${formats.map((f) => `<option value="${f}"${f === format ? ' selected' : ''}>${SAVE_FORMAT_LABELS[f]}</option>`).join('')}
+                    ${formats.map((f) => `<option value="${f}"${f === defaultFormat ? ' selected' : ''}>${f === 'dxf' && nativeOnly ? tr('DXF (cópia do modelo, sem folhas)') : f === 'dxf' && format === 'traco' ? tr('DXF (cópia do modelo)') : SAVE_FORMAT_LABELS[f]}</option>`).join('')}
                 </select></label>
             </div>
             <div class="cad-error-footer" style="display: flex; gap: 10px; justify-content: flex-end; margin-top: 16px;">
@@ -2072,9 +2073,9 @@ function askSaveBeforeClose(root, docName, format = 'dxf', nativeOnly = false) {
             overlay.remove();
             document.removeEventListener('keydown', onKey, true);
             const nextName = String(nameInput?.value ?? '').trim().replace(/\.(dxf|dwg|elmt|qet|svg|cdr|traco)$/i, '') || stem;
-            const nextFormat = formatSelect?.value || format;
+            const nextFormat = formatSelect?.value || defaultFormat;
             const target = action === 'save' && (nextName !== stem || nextFormat !== format)
-                ? { name: nextName, format: nextFormat } : null;
+                ? { name: nextName, format: nextFormat, ...(format === 'traco' && nextFormat === 'dxf' ? { modelCopy: true } : {}) } : null;
             resolve(target ? { action, target } : { action });
         };
         // A seleção fica no diálogo, não no foco do navegador: o CAD devolve o foco à linha de comando.
