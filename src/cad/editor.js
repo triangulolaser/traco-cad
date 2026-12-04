@@ -27,6 +27,7 @@ import './extra-entities.js';
 import './hatch.js';
 import { renameLayer, deleteLayer, updateLayer, ensureLayer } from './document.js';
 import { loadCadSettings, saveCadSettings } from './storage.js';
+import { organizeBendLayers, describeBendLayerReport } from './bend-layers.js';
 import {
     entityCurves,
     setEntityContext,
@@ -2309,6 +2310,7 @@ export class Editor {
                 this.zoomExtents();
             }
             this.log(`Aberto ${file.name}: ${doc.entities.length} entidades, ${doc.layers.length} layers.`);
+            this.autoOrganizeBendLayers?.();
             return true;
         } catch (error) {
             usage('import_failure');
@@ -2501,6 +2503,25 @@ export class Editor {
             this.zoomExtents();
         }
         this.log(`Aberto ${name}: ${parsed.entities.length} entidades, ${parsed.layers.length} layers.`);
+        this.autoOrganizeBendLayers?.();
+    }
+
+    // Planificado de cliente (SolidWorks etc.) vem com dobra, legenda e marcas de centro na camada 0,
+    // e a dobra sairia como corte. Reorganiza ao abrir, como passo de histórico: Ctrl+Z volta ao original.
+    autoOrganizeBendLayers() {
+        try {
+            const { doc, report } = organizeBendLayers(this.doc);
+            if (doc === this.doc) return null;
+            this.commit('Organizar camadas de dobra', doc);
+            this.log(describeBendLayerReport(report), 'info');
+            if (report.legendsWithoutLine) {
+                this.log(`${report.legendsWithoutLine} legenda(s) de dobra sem linha reconhecida. Confira a camada das dobras antes do corte.`, 'warn');
+            }
+            return report;
+        } catch (error) {
+            console.warn('[Traço CAD] Falha ao organizar camadas de dobra', error);
+            return null;
+        }
     }
 
     snapModes() {

@@ -1757,5 +1757,11 @@ export default {
     "FORA": "OUT",
     "DENTRO": "IN",
     "ESQUERDA": "LEFT",
-    "DIREITA": "RIGHT"
+    "DIREITA": "RIGHT",
+    "{0} linha(s) de dobra → DOBRA": "{0} bend line(s) → DOBRA",
+    "{0} legenda(s) → LEGENDA": "{0} bend note(s) → LEGENDA",
+    "{0} marca(s) de centro → LINHA_CENTRO": "{0} center mark(s) → LINHA_CENTRO",
+    "Camadas organizadas automaticamente: {0}. Ctrl+Z desfaz.": "Layers organized automatically: {0}. Ctrl+Z undoes it.",
+    "Organizar camadas de dobra": "Organize bend layers",
+    "{0} legenda(s) de dobra sem linha reconhecida. Confira a camada das dobras antes do corte.": "{0} bend note(s) without a recognized line. Check the bend layer before cutting."
 };

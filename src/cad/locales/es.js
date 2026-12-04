@@ -1757,5 +1757,11 @@ export default {
     "FORA": "FUERA",
     "DENTRO": "DENTRO",
     "ESQUERDA": "IZQUIERDA",
-    "DIREITA": "DERECHA"
+    "DIREITA": "DERECHA",
+    "{0} linha(s) de dobra → DOBRA": "{0} línea(s) de plegado → DOBRA",
+    "{0} legenda(s) → LEGENDA": "{0} leyenda(s) → LEGENDA",
+    "{0} marca(s) de centro → LINHA_CENTRO": "{0} marca(s) de centro → LINHA_CENTRO",
+    "Camadas organizadas automaticamente: {0}. Ctrl+Z desfaz.": "Capas organizadas automáticamente: {0}. Ctrl+Z lo deshace.",
+    "Organizar camadas de dobra": "Organizar capas de plegado",
+    "{0} legenda(s) de dobra sem linha reconhecida. Confira a camada das dobras antes do corte.": "{0} leyenda(s) de plegado sin línea reconocida. Revise la capa de plegados antes del corte."
 };
