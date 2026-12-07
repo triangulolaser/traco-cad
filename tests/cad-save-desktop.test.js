@@ -661,22 +661,52 @@ test('edição durante otimização da foto não é marcada salva nem entra no a
     } finally {globalThis.Image=previousImage;globalThis.document=previousDocument;}
 });
 
-test('SAVEAS DXF do modal grava cópia do modelo sem limpar alterações nas folhas', async () => {
+test('SAVEAS DXF do modal grava o modelo com o mesmo nome, sem cópia -modelo, e libera o fechamento', async () => {
     const { parseDxf } = await import('../src/cad/dxf.js');
     const modelLine = { type: 'line', start: { x: 0, y: 0 }, end: { x: 31, y: 0 }, layer: '0' };
     const sheetLine = { ...modelLine, end: { x: 99, y: 0 } };
     const history = new History({ ...createDocument(), name: 'peca.dxf' });
     history.commit('editar', { ...history.present, entities: [modelLine], layouts: [{ name: 'Folha', entities: [sheetLine] }] });
     const output = [];
+    let doc = { ...history.present, entities: [sheetLine] };
     const editor = {
-        history, doc: { ...history.present, entities: [sheetLine] }, log() {},
+        history, get doc() { return doc; }, log() {},
+        setDocumentName: (name, filePath) => { history.replace({ ...history.present, name, filePath }); },
         downloadText: (...args) => output.push(args),
     };
     await COMMANDS.SAVEAS.run(editor, [{ name: 'peca', format: 'dxf', modelCopy: true }]);
     assert.equal(output.length, 1);
-    assert.equal(output[0][1], 'peca-modelo.dxf');
+    assert.equal(output[0][1], 'peca.dxf');
     assert.deepEqual(parseDxf(output[0][0]).entities.map(e => e.end.x), [31]);
-    assert.equal(history.isDirty(), true);
-    assert.equal(history.present.layouts[0].entities[0], sheetLine);
+    assert.equal(history.isDirty(), false);
     assert.equal(history.present.name, 'peca.dxf');
+});
+
+test('SAVEAS DXF do modal no desktop aponta para o DXF original e grava por cima dele', async () => {
+    const previous = globalThis.window;
+    const writes = [];
+    let dialog = null;
+    globalThis.window = { desktopBridge: {
+        isDesktop: true,
+        showSaveDialog: async (options) => { dialog = options; return options.defaultPath; },
+        saveFile: async (path, content) => { writes.push({ path, content }); return true; },
+    } };
+    try {
+        const modelLine = { type: 'line', start: { x: 0, y: 0 }, end: { x: 7, y: 0 }, layer: '0' };
+        const original = 'C:\\Pecas\\0017 - TUBO 02(2).dxf';
+        const history = new History({ ...createDocument(), name: '0017 - TUBO 02(2).dxf', filePath: original });
+        history.commit('editar', { ...history.present, entities: [modelLine], layouts: [{ name: 'Folha', entities: [] }] });
+        const logs = [];
+        const editor = {
+            history, get doc() { return history.present; }, log: (m) => logs.push(m),
+            tabs: { render() {}, save() {} },
+            setDocumentName: (name, filePath) => { history.replace({ ...history.present, name, filePath }); },
+        };
+        await COMMANDS.SAVEAS.run(editor, [{ name: '0017 - TUBO 02(2)', format: 'dxf', modelCopy: true }]);
+        assert.equal(dialog.defaultPath, original);
+        assert.deepEqual(writes.map(w => w.path), [original]);
+        assert.equal(history.isDirty(), false);
+        assert.equal(history.present.filePath, original);
+        assert.ok(logs.some(m => /folhas não foram gravadas/.test(m)));
+    } finally { globalThis.window = previous; }
 });

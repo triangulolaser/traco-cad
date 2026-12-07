@@ -1,9 +1,9 @@
 // Interface do Traço em inglês. Chave = texto original em português (ver i18n.js).
 // Texto novo na interface entra aqui na mesma MR (o teste cad-i18n-coverage cobra).
 export default {
-    "DXF (cópia do modelo)": "DXF (model copy)",
-    "DXF (cópia do modelo, sem folhas)": "DXF (model copy, no layouts)",
-    "Cópia DXF do modelo exportada; salve em .traco para guardar o desenho completo.": "Model DXF copy exported; save as .traco to keep the full drawing.",
+    "DXF (só a geometria)": "DXF (geometry only)",
+    "DXF (sem folhas)": "DXF (no layouts)",
+    "Salvo em DXF só com o espaço modelo; as folhas não foram gravadas.": "DXF saved with model space only; layouts were not written.",
     "Mais": "More",
     "Mais opções": "More options",
     "Nova camada": "New layer",

@@ -2055,7 +2055,7 @@ function askSaveBeforeClose(root, docName, format = 'dxf', nativeOnly = false) {
             <div class="cad-save-target">
                 <label class="cad-save-target-name"><span>${tr('Nome')}</span><input type="text" data-cad-save-name spellcheck="false" autocomplete="off"></label>
                 <label class="cad-save-target-format"><span>${tr('Tipo')}</span><select data-cad-save-format>
-                    ${formats.map((f) => `<option value="${f}"${f === defaultFormat ? ' selected' : ''}>${f === 'dxf' && nativeOnly ? tr('DXF (cópia do modelo, sem folhas)') : f === 'dxf' && format === 'traco' ? tr('DXF (cópia do modelo)') : SAVE_FORMAT_LABELS[f]}</option>`).join('')}
+                    ${formats.map((f) => `<option value="${f}"${f === defaultFormat ? ' selected' : ''}>${f === 'dxf' && nativeOnly ? tr('DXF (sem folhas)') : f === 'dxf' && format === 'traco' ? tr('DXF (só a geometria)') : SAVE_FORMAT_LABELS[f]}</option>`).join('')}
                 </select></label>
             </div>
             <div class="cad-error-footer" style="display: flex; gap: 10px; justify-content: flex-end; margin-top: 16px;">

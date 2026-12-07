@@ -616,7 +616,7 @@ test('diálogo de alterações não salvas: trocar nome ou tipo salva com SAVEAS
             await new Promise((r) => setImmediate(r));
             if (withLayouts) {
                 assert.equal(formatSelect.value, native ? 'traco' : 'dxf');
-                assert.match(html, /DXF \(cópia do modelo, sem folhas\)/);
+                assert.match(html, /DXF \(sem folhas\)/);
                 assert.doesNotMatch(html, /value="dwg"/);
             } else {
                 assert.match(html, /<option value="dxf" selected>DXF<\/option>/);
