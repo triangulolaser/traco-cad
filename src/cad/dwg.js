@@ -50,6 +50,28 @@ function patchArcDimensionWriter(acad) {
     proto.__tracoArcDimension = true;
 }
 
+/**
+ * O DwgReader do acad-ts 3.2 deixa backgroundColor nulo no MTEXT com máscara "usar cor de fundo do desenho"
+ * (flag 2), mas o DxfWriter lê backgroundColor.index sempre que há flag: o DWG inteiro falhava ao abrir
+ * (DWG 2018 de cliente, MTEXT dentro de bloco, 07/12). Com a flag 2 a cor gravada é ignorada pelo leitor.
+ */
+export function patchMTextBackgroundWriter(acad) {
+    const proto = acad.DxfSectionWriterBase?.prototype;
+    if (!proto || proto.__tracoMTextBackground) return;
+    const writeMText = proto._writeMText;
+    if (typeof writeMText !== 'function' || !acad.Color) return;
+    proto._writeMText = function (mtext, map) {
+        if (!(mtext?.backgroundFillFlags > 0) || mtext.backgroundColor) return writeMText.call(this, mtext, map);
+        mtext.backgroundColor = new acad.Color(7);
+        try {
+            return writeMText.call(this, mtext, map);
+        } finally {
+            mtext.backgroundColor = null;
+        }
+    };
+    proto.__tracoMTextBackground = true;
+}
+
 /** Versão gravada nos 6 primeiros bytes do DWG (AC1009 = R12, AC1032 = 2018...). */
 export function dwgVersion(u8) {
     return String.fromCharCode(...u8.subarray(0, 6));
@@ -64,6 +86,7 @@ async function readDwg(buffer, includeLayouts = false, recoverCurves = false, re
     const acad = await import('@node-projects/acad-ts');
     patchMultiLeaderWriter(acad);
     patchArcDimensionWriter(acad);
+    patchMTextBackgroundWriter(acad);
     let modelerGeometry = false;
     const failedModelers = [];
     const modelerTypes = new Set([acad.ObjectType.REGION, acad.ObjectType.SOLID3D, acad.ObjectType.BODY]);
