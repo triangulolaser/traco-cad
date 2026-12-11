@@ -152,6 +152,19 @@ export async function dwgToDxfText(buffer) {
     return (await readDwg(buffer)).text;
 }
 
+/**
+ * Folhas do DWG com as entidades do espaço do papel lidas no DXF convertido.
+ * Descarta folha sem janela e sem entidade, como readDxfLayouts faz no DXF: o
+ * "Layout2" vazio de acadiso.dwt não pode virar aba nem impedir a recuperação
+ * 2D, cujo candidato já vem sem essa folha.
+ */
+export function dwgSheets(layouts, parsed) {
+    const sheets = layouts?.length ? layouts.map(layout => ({
+        ...layout, entities: parsed.layouts?.find(l => l.name === layout.name)?.entities ?? [],
+    })) : parsed.layouts;
+    return sheets?.filter(sheet => sheet.entities.length || sheet.viewports.length);
+}
+
 export function acceptDwgProjection(native, sheets, candidate) {
     const curves = new Set(['line', 'arc', 'circle', 'polyline', 'spline', 'ellipse']);
     const count = (entities, filter) => entities.filter(filter).length;
@@ -177,9 +190,7 @@ export async function dwgToDocument(buffer, { name = 'desenho.dwg', filePath = n
     const { text, layouts, modelerGeometry, circles, profile } = await readDwg(buffer, true, !!recoverProjection, recoverOffline);
     const parse = value => parseDxf(value, { preserveBlocks: true, preserveDimensions: true, dimensionColor: 1, includeLayouts: true });
     let parsed = parse(text);
-    let sheets = layouts?.length ? layouts.map(layout => ({
-        ...layout, entities: parsed.layouts?.find(l => l.name === layout.name)?.entities ?? [],
-    })) : parsed.layouts;
+    let sheets = dwgSheets(layouts, parsed);
     if (modelerGeometry && sheets?.some(l => l.viewports.length)) {
         let recovered = false;
         if (recoverProjection) {

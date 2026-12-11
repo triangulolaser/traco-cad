@@ -1060,77 +1060,108 @@ export function createRectangleEntity(a, b, { fillet = 0, chamfer1 = 0, chamfer2
 }
 
 export function polylineFillet(entity, radius) {
+    return polylineFilletReport(entity, radius).entity;
+}
+
+/**
+ * Fillet em todos os cantos retos de uma polilinha, na ordem dos vértices.
+ * Cada lado reto tem um orçamento igual ao seu comprimento: dois cantos do mesmo lado
+ * podem consumi-lo inteiro (raio = metade), nunca mais que isso. Canto que não cabe
+ * fica vivo e entra em `skipped`; `maxUniformRadius` é o maior raio que cabe em todos.
+ * @returns {{ entity, filleted: number, skipped: number, maxUniformRadius: number }}
+ */
+export function polylineFilletReport(entity, radius) {
+    const none = { entity, filleted: 0, skipped: 0, maxUniformRadius: Infinity };
     if (entity.type !== 'polyline' || !Array.isArray(entity.vertices) || entity.vertices.length < 3 || radius <= 0) {
-        return entity;
+        return none;
     }
     const verts = entity.vertices;
     const n = verts.length;
     const closed = Boolean(entity.closed);
-    const newVerts = [];
+    const EPS_LEN = 1e-7;
 
-    const count = closed ? n : n - 2;
-    const startIdx = closed ? 0 : 1;
+    // Lado j vai do vértice j ao j+1; null quando é arco (não entra no orçamento).
+    const segLen = verts.map((v, j) => {
+        if (!closed && j === n - 1) return null;
+        if (Math.abs(v.bulge ?? 0) > 1e-4) return null;
+        return Math.hypot(verts[(j + 1) % n].x - v.x, verts[(j + 1) % n].y - v.y);
+    });
 
-    for (let i = 0; i < n; i++) {
-        if (!closed && (i === 0 || i === n - 1)) {
-            newVerts.push({ ...verts[i] });
-            continue;
-        }
-
+    // Geometria de cada canto candidato: k = 1/tan(θ/2), distância do canto à tangência = r·k.
+    const corners = verts.map((curr, i) => {
+        if (!closed && (i === 0 || i === n - 1)) return null;
         const prevIdx = (i - 1 + n) % n;
         const nextIdx = (i + 1) % n;
+        if (segLen[prevIdx] === null || segLen[i] === null) return null;
         const prev = verts[prevIdx];
-        const curr = verts[i];
         const next = verts[nextIdx];
-
-        if (Math.abs(prev.bulge ?? 0) > 1e-4 || Math.abs(curr.bulge ?? 0) > 1e-4) {
-            newVerts.push({ ...curr });
-            continue;
-        }
-
         const v1 = sub(prev, curr);
         const v2 = sub(next, curr);
         const l1 = Math.hypot(v1.x, v1.y);
         const l2 = Math.hypot(v2.x, v2.y);
-        if (l1 < 1e-6 || l2 < 1e-6) {
-            newVerts.push({ ...curr });
-            continue;
-        }
-
+        if (l1 < 1e-6 || l2 < 1e-6) return null;
         const u1 = { x: v1.x / l1, y: v1.y / l1 };
         const u2 = { x: v2.x / l2, y: v2.y / l2 };
         const d = dot(u1, u2);
-        if (Math.abs(d) > 0.9999) {
-            newVerts.push({ ...curr });
-            continue;
-        }
-
+        if (Math.abs(d) > 0.9999) return null;
         const angle = Math.acos(Math.max(-1, Math.min(1, d)));
-        const halfAngle = angle / 2;
-        const tanHalf = Math.tan(halfAngle);
-        if (tanHalf < 1e-4) {
+        const tanHalf = Math.tan(angle / 2);
+        if (tanHalf < 1e-4) return null;
+        return { u1, u2, angle, k: 1 / tanHalf, prevSeg: prevIdx, nextSeg: i };
+    });
+
+    // Maior raio que cabe em todos os cantos ao mesmo tempo.
+    let maxUniformRadius = Infinity;
+    segLen.forEach((len, j) => {
+        if (len === null) return;
+        const kA = corners[j]?.k ?? 0;
+        const kB = corners[(j + 1) % n]?.k ?? 0;
+        if (kA + kB > 0) maxUniformRadius = Math.min(maxUniformRadius, len / (kA + kB));
+    });
+
+    const budget = segLen.slice();
+    const newVerts = [];
+    let filleted = 0;
+    let skipped = 0;
+    for (let i = 0; i < n; i++) {
+        const curr = verts[i];
+        const c = corners[i];
+        if (!c) {
             newVerts.push({ ...curr });
             continue;
         }
-
-        const t = radius / tanHalf;
-        if (t > l1 * 0.49 || t > l2 * 0.49) {
+        const t = radius * c.k;
+        if (t > budget[c.prevSeg] + EPS_LEN || t > budget[c.nextSeg] + EPS_LEN) {
+            skipped += 1;
             newVerts.push({ ...curr });
             continue;
         }
-
-        const p1 = add(curr, scale(u1, t));
-        const p2 = add(curr, scale(u2, t));
-        const sweep = Math.PI - angle;
+        budget[c.prevSeg] -= t;
+        budget[c.nextSeg] -= t;
+        filleted += 1;
+        const p1 = add(curr, scale(c.u1, t));
+        const p2 = add(curr, scale(c.u2, t));
+        const sweep = Math.PI - c.angle;
         // u1 aponta para trás (curr→prev): a curva é à esquerda quando cross(u1, u2) < 0.
-        const bulgeSign = cross(u1, u2) < 0 ? 1 : -1;
+        const bulgeSign = cross(c.u1, c.u2) < 0 ? 1 : -1;
         const bulge = bulgeSign * Math.tan(sweep / 4);
-
         newVerts.push({ ...p1, bulge });
         newVerts.push({ ...p2, bulge: 0 });
     }
 
-    return { ...entity, vertices: newVerts };
+    // Lado consumido inteiro vira vértice repetido: remove o que só carrega o trecho reto de comprimento zero.
+    const out = [];
+    for (let i = 0; i < newVerts.length; i++) {
+        const v = newVerts[i];
+        const isLast = i === newVerts.length - 1;
+        const next = isLast ? (closed ? out[0] ?? newVerts[0] : null) : newVerts[i + 1];
+        const zeroStraight = next && Math.abs(v.bulge ?? 0) <= 1e-12 && Math.hypot(next.x - v.x, next.y - v.y) < EPS_LEN;
+        if (zeroStraight) continue;
+        out.push(v);
+    }
+
+    if (!filleted || out.length < 2) return { entity, filleted: 0, skipped, maxUniformRadius };
+    return { entity: { ...entity, vertices: out }, filleted, skipped, maxUniformRadius };
 }
 
 export function polylineChamfer(entity, d1, d2) {

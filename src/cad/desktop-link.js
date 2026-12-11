@@ -5,6 +5,17 @@
 export const DESKTOP_LINK_SCHEME = 'traco-cad';
 // Navegadores recusam URLs perto de 2 MB; acima disso o chamador usa o Traço web.
 export const DESKTOP_LINK_MAX_LENGTH = 1_500_000;
+// No Windows e no Linux o sistema entrega o link ao Traço pela linha de comando:
+// Windows limita a linha inteira a 32.767 caracteres; Linux, cada argumento a 128 KiB.
+// O macOS entrega por Apple Event, sem esse teto.
+export const DESKTOP_LINK_LIMITS = Object.freeze({ windows: 30_000, linux: 120_000, mac: DESKTOP_LINK_MAX_LENGTH });
+
+export function desktopLinkLimit(nav = globalThis.navigator) {
+    const platform = `${nav?.userAgentData?.platform || ''} ${nav?.platform || ''} ${nav?.userAgent || ''}`;
+    if (/Windows|Win32|Win64/i.test(platform)) return DESKTOP_LINK_LIMITS.windows;
+    if (/Mac|iPhone|iPad/i.test(platform)) return DESKTOP_LINK_LIMITS.mac;
+    return DESKTOP_LINK_LIMITS.linux;
+}
 
 function toBase64Url(bytes) {
     let bin = '';

@@ -1940,13 +1940,30 @@ class TabManager {
             activeIndex: this.tabs.findIndex((t) => t.id === this.activeId),
             tabs: this.tabs.map((t) => ({ doc: serializeDocument(t.session.history.present), viewport: t.session.viewport })),
         };
+        // Clicar/selecionar também dispara onChange → save. Gravar de novo um desenho de dezenas de
+        // milhares de entidades idêntico ao último custava centenas de ms de congelamento no mini PC
+        // (clone estruturado do IndexedDB). O documento é imutável por commit: mesmas referências
+        // nos campos gravados, mesma vista e mesma aba ativa = nada a gravar.
+        if (samePersistedWorkspace(this.lastPersisted, payload)) return;
         const where = await saveWorkspace(this.scope, payload);
+        if (where) this.lastPersisted = payload;
         usage(where ? 'save_success' : 'save_failure');
         if (this.status) {
             const time = new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
             this.status.textContent = where ? `salvo localmente ${time}` : 'sem armazenamento local';
         }
     }
+}
+
+function samePersistedWorkspace(previous, next) {
+    if (!previous || previous.activeIndex !== next.activeIndex || previous.tabs.length !== next.tabs.length) return false;
+    return next.tabs.every((tab, i) => {
+        const before = previous.tabs[i];
+        const keys = Object.keys(tab.doc);
+        if (keys.length !== Object.keys(before.doc).length) return false;
+        if (!keys.every((key) => Object.is(tab.doc[key], before.doc[key]))) return false;
+        return JSON.stringify(tab.viewport ?? null) === JSON.stringify(before.viewport ?? null);
+    });
 }
 
 // Tela Início: mostrada sem abas. Abrir/salvar alimenta a lista de recentes.

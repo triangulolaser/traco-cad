@@ -89,7 +89,7 @@ import { openHatchDialog } from './hatch-dialog.js';
 import { arrayCopies, arrayDefaults, arrayEntityCount, arrayItemCount, arrayParamsError, createArrayInsert, rememberArray } from './array.js';
 import { openArrayDialog } from './array-dialog.js';
 import { DRAWING_ACCEPT, DRAWING_KINDS, IMAGE_ACCEPT, kindOf } from './file-types.js';
-import { createRectangleEntity, createSlotEntity, createArcSlotEntity, polylineFillet, createRevcloudFromEntity, distanceToEntity, polygonAreaAndPerimeter, polylineArea, getEntityAreaAndPerimeter, pointInPolygon } from './edit-tools.js';
+import { createRectangleEntity, createSlotEntity, createArcSlotEntity, polylineFilletReport, createRevcloudFromEntity, distanceToEntity, polygonAreaAndPerimeter, polylineArea, getEntityAreaAndPerimeter, pointInPolygon } from './edit-tools.js';
 
 export class CancelError extends Error {
     constructor() {
@@ -2214,14 +2214,12 @@ async function fillet(editor) {
                 filter: (e) => e.type === 'polyline',
             });
             if (!pickPline) continue;
-            const modified = polylineFillet(pickPline.entity, radius);
-            editor.commit('Fillet na polilinha', replaceEntities(editor.doc, new Map([[pickPline.entity.id, modified]])));
+            applyPolylineFillet(editor, pickPline.entity, radius);
             if (!multiple) return;
             continue;
         }
         if (first.entity?.type === 'polyline') {
-            const modified = polylineFillet(first.entity, radius);
-            editor.commit('Fillet na polilinha', replaceEntities(editor.doc, new Map([[first.entity.id, modified]])));
+            applyPolylineFillet(editor, first.entity, radius);
             if (!multiple) return;
             continue;
         }
@@ -2230,18 +2228,40 @@ async function fillet(editor) {
             if (multiple) continue;
             return;
         }
-        const result = filletCurves(first.entity, first.point, second.entity, second.point, radius, { continuity });
+        let reject = null;
+        const result = filletCurves(first.entity, first.point, second.entity, second.point, radius, { continuity, onReject: (info) => { reject = info; } });
         if (!result) {
-            editor.log('Sem concordância possível: objetos paralelos/concêntricos ou raio incompatível.', 'error');
+            if (reject?.reason === 'radius-too-large') {
+                editor.log(`Raio ${fmt(radius)} grande demais para estas linhas: o máximo aqui é ${fmt(reject.maxRadius)}. Nada foi alterado.`, 'error');
+            } else {
+                editor.log('Sem concordância possível: objetos paralelos/concêntricos ou raio incompatível.', 'error');
+            }
             if (multiple) continue;
             return;
         }
-        const replacements = new Map([[first.entity.id, result.first], [second.entity.id, result.second]]);
+        // Linha que ficou com comprimento zero (raio = metade do lado) sai do desenho em vez de virar sobra.
+        const keepOrDrop = (e) => (e?.type === 'line' && distance(e.start, e.end) < 1e-7 ? null : e);
+        const replacements = new Map([[first.entity.id, keepOrDrop(result.first)], [second.entity.id, keepOrDrop(result.second)]]);
         let doc = replaceEntities(editor.doc, replacements);
         const bridge = result.bridge ?? result.arc;
         if (bridge) doc = addEntities(doc, [bridge]);
         editor.commit('Fillet', doc);
         if (!multiple) return;
+    }
+}
+
+// Fillet em polilinha avisa quando algum canto ficou de fora por falta de lado (raio grande demais).
+function applyPolylineFillet(editor, entity, radius) {
+    const report = polylineFilletReport(entity, radius);
+    if (report.filleted) {
+        editor.commit('Fillet na polilinha', replaceEntities(editor.doc, new Map([[entity.id, report.entity]])));
+    }
+    if (!report.skipped) return;
+    const max = fmt(Number.isFinite(report.maxUniformRadius) ? report.maxUniformRadius : 0);
+    if (report.filleted) {
+        editor.log(`${report.skipped} canto(s) ficaram sem fillet: raio ${fmt(radius)} grande demais para o lado. Para arredondar todos os cantos, use raio até ${max}.`, 'error');
+    } else {
+        editor.log(`Nenhum canto recebeu fillet: raio ${fmt(radius)} grande demais para o lado. Para arredondar todos os cantos, use raio até ${max}.`, 'error');
     }
 }
 
@@ -2290,7 +2310,8 @@ function trimToTangent(entity, tangent, pick, corner = null) {
         const ds = dot(sub(entity.start, corner), u);
         const de = dot(sub(entity.end, corner), u);
         // Tangência além das duas pontas (raio maior que a linha): cai no critério antigo, que estende.
-        if (dot(sub(tangent, corner), u) < Math.max(ds, de)) {
+        // Tangência exatamente na ponta oposta (raio = metade do lado) também conta: a linha zera.
+        if (dot(sub(tangent, corner), u) < Math.max(ds, de) + 1e-9) {
             return ds >= de ? { ...entity, end: tangent } : { ...entity, start: tangent };
         }
     }
@@ -2362,6 +2383,19 @@ function filletCurves(e1, p1, e2, p2, radius, options = {}) {
         if (!best || r.score < best.score) best = { center, ...r };
     });
     const { center, t1, t2 } = best;
+    // Linha que teria de crescer para longe do canto (tangência além da ponta oposta): raio não cabe.
+    // Era isso que deixava sobra de linha quando o 2º canto de um mesmo lado pedia mais que o restante dele.
+    if (radius > 1e-9 && corner && e1.type === 'line' && e2.type === 'line') {
+        const reach1 = lineReachFromCorner(e1, corner, p1);
+        const reach2 = lineReachFromCorner(e2, corner, p2);
+        const need = distance(t1, corner);
+        if (need > reach1 + 1e-9 || need > reach2 + 1e-9) {
+            const halfTan = need > 1e-12 ? radius / need : 0;
+            const maxRadius = Math.max(0, Math.min(reach1, reach2) * halfTan);
+            options.onReject?.({ reason: 'radius-too-large', maxRadius });
+            return null;
+        }
+    }
     // Com arco envolvido, o canto é o encontro das curvas de apoio mais próximo da concordância.
     if (!corner && radius > 1e-9 && (e1.type === 'arc' || e2.type === 'arc')) {
         const meets = intersectCurves(c1, c2, { extend1: true, extend2: true });
@@ -2387,6 +2421,13 @@ function filletCurves(e1, p1, e2, p2, radius, options = {}) {
         arc: arcEntity,
         bridge: arcEntity,
     };
+}
+
+// Quanto a linha alcança a partir do canto, no lado do clique (ponta mais distante projetada).
+function lineReachFromCorner(line, corner, pick) {
+    const dir = normalize(sub(pick, corner));
+    if (Math.hypot(dir.x, dir.y) < 0.5) return Infinity;
+    return Math.max(dot(sub(line.start, corner), dir), dot(sub(line.end, corner), dir));
 }
 
 // Compatibilidade com testes e chamadas antigas.

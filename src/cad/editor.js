@@ -50,6 +50,8 @@ import {
 const PICK_PIXELS = 6;
 const SNAP_PIXELS = 10;
 const DRAG_PIXELS = 4;
+// Pausa (ms) no pan/roda para trocar o quadro rápido pela cena completa.
+const VIEW_SETTLE_MS = 140;
 // Tolerância de um clique "parado": tremor da mão até aqui não vira arrasto da janela de seleção.
 const CLICK_PIXELS = 10;
 
@@ -468,8 +470,27 @@ export class Editor {
     }
 
     invalidate(overlayOnly = false) {
-        if (!overlayOnly) this.sceneDirty = true;
+        if (!overlayOnly) {
+            this.sceneDirty = true;
+            this.sceneViewOnly = false;
+        }
         this.dirty = true;
+    }
+
+    // Só a vista mudou (pan/roda): o renderer pode usar o quadro rápido em desenho pesado.
+    invalidateView() {
+        if (!this.sceneDirty) this.sceneViewOnly = true;
+        this.sceneDirty = true;
+        this.dirty = true;
+    }
+
+    // Depois do último quadro rápido, a cena real assim que o movimento para.
+    scheduleSettledScene() {
+        if (this.settleTimer) clearTimeout(this.settleTimer);
+        this.settleTimer = setTimeout(() => {
+            this.settleTimer = null;
+            this.invalidate();
+        }, VIEW_SETTLE_MS);
     }
 
     // ------------------------------------------------------------------ render
@@ -487,9 +508,12 @@ export class Editor {
             try {
                 if (this.dirty) {
                     const overlayOnly = !this.sceneDirty;
+                    const quickView = Boolean(this.sceneDirty && this.sceneViewOnly);
                     this.dirty = false;
                     this.sceneDirty = false;
-                    this.render({ overlayOnly });
+                    this.sceneViewOnly = false;
+                    this.render({ overlayOnly, quickView });
+                    if (this.renderer.lastDrawQuick) this.scheduleSettledScene();
                 }
             } catch (error) {
                 console.error(error);
@@ -526,7 +550,7 @@ export class Editor {
         this.onChange(this);
     }
 
-    render({ overlayOnly = false } = {}) {
+    render({ overlayOnly = false, quickView = false } = {}) {
         let preview = this.pending?.preview && this.cursorWorld ? safePreview(this.pending.preview, this.effectiveCursor()) : this.preview;
         if (this.drawing) preview = preview.map((e) => (e.dimGuide ? e : withDrawProps(e, this.drawProps)));
         // Cota provisória (vermelha) da entrada dinâmica junto ao que está sendo desenhado.
@@ -565,6 +589,7 @@ export class Editor {
             filletGrips: this.filletDrag ? [this.activeGrip] : (this.pending || this.activeGrip ? [] : this.getFilletSelectionGrips?.() ?? []),
             filletLabel: this.filletDrag?.label ?? null,
             collaborators: this.collaborators,
+            quickView,
         }, { overlayOnly });
         updateInlineTextEditor(this);
         this.updateDynInput?.();
@@ -1232,7 +1257,7 @@ export class Editor {
             if (this.pointer.panning && this.pointer.last) {
                 this.viewport.pan(screen.x - this.pointer.last.x, screen.y - this.pointer.last.y);
                 this.pointer.last = screen;
-                this.invalidate();
+                this.invalidateView();
                 return;
             }
             if (this.pointer.down && !this.pointer.moved && distance(screen, this.pointer.down) > DRAG_PIXELS) this.pointer.moved = true;
@@ -1312,7 +1337,7 @@ export class Editor {
             this.viewport.zoomAt(screen, wheelZoomFactor(event));
             this.cursorWorld = this.viewport.screenToWorld(screen);
             this.updateSnap();
-            this.invalidate();
+            this.invalidateView();
         }, { passive: false });
 
         canvas.addEventListener('dblclick', (event) => {

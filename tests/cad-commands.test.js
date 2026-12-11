@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { joinCurveGroups } from '../src/cad/geometry.js';
-import { filletLines, extendEntity, joinCurves, polylineArea, tangentBulge, trimPolyline, resolveCommand, COMMANDS } from '../src/cad/commands.js';
+import { filletLines, filletCurves as filletCurvesFn, extendEntity, joinCurves, polylineArea, tangentBulge, trimPolyline, resolveCommand, COMMANDS } from '../src/cad/commands.js';
 import { entityCurves, bulgeToArc, angleInArc, distance } from '../src/cad/geometry.js';
 
 const close = (a, b, tol = 1e-6) => Math.abs(a - b) <= tol;
@@ -24,11 +24,37 @@ test('fillet entre duas linhas gera arco tangente e apara as linhas', () => {
     assert.equal(corner.arc, null);
     assert.ok(closePoint(corner.second.start, { x: 10, y: 0 }));
     assert.equal(filletLines(l1, { x: 5, y: 0 }, { ...l2, start: { x: 0, y: 5 }, end: { x: 10, y: 5 } }, { x: 5, y: 5 }, 1), null, 'paralelas');
-    // Raio maior que as linhas: como no AutoCAD com TRIMMODE, as linhas são estendidas até as tangências.
-    const big = filletLines(l1, { x: 5, y: 0 }, l2, { x: 10, y: 5 }, 50);
-    assert.ok(big && close(big.arc.radius, 50));
-    assert.ok(closePoint(big.first.start, { x: -40, y: 0 }) && closePoint(big.first.end, { x: 10, y: 0 }));
-    assert.ok(closePoint(big.second.end, { x: 10, y: 50 }));
+    // Raio maior que as linhas: a tangência cairia além da ponta oposta ao canto. Como o AutoCAD
+    // ("Radius is too large"), recusa sem alterar nada e informa o maior raio que cabe.
+    let reject = null;
+    const big = filletCurvesFn(l1, { x: 5, y: 0 }, l2, { x: 10, y: 5 }, 50, { onReject: (info) => { reject = info; } });
+    assert.equal(big, null);
+    assert.equal(reject?.reason, 'radius-too-large');
+    assert.ok(close(reject.maxRadius, 10));
+    // Linhas que não chegam ao canto continuam sendo estendidas até a tangência.
+    const gap = filletLines({ ...l1, end: { x: 7, y: 0 } }, { x: 5, y: 0 }, { ...l2, start: { x: 10, y: 3 } }, { x: 10, y: 5 }, 2);
+    assert.ok(gap && closePoint(gap.first.end, { x: 8, y: 0 }) && closePoint(gap.second.start, { x: 10, y: 2 }));
+});
+
+test('fillet no segundo canto do mesmo lado recusa raio maior que a metade do lado (sem sobra de linha)', () => {
+    // Retângulo 96,5 x 23 explodido; R13,25 > 23/2. Caso real do Traço CAD (09/12/2026).
+    const W = 96.5;
+    const H = 23;
+    const top = { type: 'line', start: { x: 0, y: H }, end: { x: W, y: H } };
+    const right = { type: 'line', start: { x: W, y: H }, end: { x: W, y: 0 } };
+    const bottom = { type: 'line', start: { x: W, y: 0 }, end: { x: 0, y: 0 } };
+    const first = filletLines(top, { x: W - 30, y: H }, right, { x: W, y: H - 2 }, 13.25);
+    assert.ok(first?.arc, 'o primeiro canto cabe');
+    assert.ok(closePoint(first.second.start, { x: W, y: H - 13.25 }));
+    let reject = null;
+    const second = filletCurvesFn(bottom, { x: W - 30, y: 0 }, first.second, { x: W, y: 2 }, 13.25, { onReject: (info) => { reject = info; } });
+    assert.equal(second, null, 'antes estendia a linha para trás e deixava sobra');
+    assert.ok(close(reject.maxRadius, H - 13.25), 'informa o que sobrou do lado');
+    // Com metade da largura, os dois cantos fecham um semicírculo sem sobra.
+    const a = filletLines(top, { x: W - 30, y: H }, right, { x: W, y: H - 2 }, H / 2);
+    const b = filletLines(bottom, { x: W - 30, y: 0 }, a.second, { x: W, y: 2 }, H / 2);
+    assert.ok(b?.arc);
+    assert.ok(closePoint(b.second.start, b.second.end, 1e-6), 'linha vertical some (comprimento zero)');
 });
 
 test('extend estende linha e arco até o limite mais próximo na direção do clique', () => {

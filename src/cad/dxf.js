@@ -12,20 +12,46 @@ import { HATCH_PATTERNS, hatchFamilies, upgradeHatch } from './hatch.js';
 // ---------------------------------------------------------------------------
 // Parser
 
+// Varredura linear sem o split gigante: um DXF de 10 MB virava ~1,4 milhão de strings
+// intermediárias e o GC dominava a abertura nos mini PCs. Mesma semântica do split por
+// \r\n | \r | \n (linhas aos pares, código não numérico descarta o par) e mesmo trim.
+function nextLineEnd(text, from) {
+    const n = text.indexOf('\n', from);
+    const r = text.indexOf('\r', from);
+    if (r === -1) return n;
+    if (n === -1) return r;
+    return r < n ? r : n;
+}
+
 function readPairs(text) {
-    const lines = text.split(/\r\n|\r|\n/);
+    text = String(text);
     const pairs = [];
-    for (let i = 0; i + 1 < lines.length; i += 2) {
-        const code = Number(lines[i].trim());
+    const length = text.length;
+    // Sem \r no arquivo (o comum vindo do próprio Traço), basta indexOf('\n').
+    const hasCR = text.indexOf('\r') !== -1;
+    let pos = 0;
+    while (pos <= length) {
+        let end = hasCR ? nextLineEnd(text, pos) : text.indexOf('\n', pos);
+        if (end === -1) {
+            // Última linha sem par: o split também a descartava.
+            break;
+        }
+        const codeLine = text.slice(pos, end);
+        pos = end + (text.charCodeAt(end) === 13 && text.charCodeAt(end + 1) === 10 ? 2 : 1);
+        end = hasCR ? nextLineEnd(text, pos) : text.indexOf('\n', pos);
+        const valueEnd = end === -1 ? length : end;
+        const valueLine = text.slice(pos, valueEnd);
+        pos = end === -1 ? length + 1 : end + (text.charCodeAt(end) === 13 && text.charCodeAt(end + 1) === 10 ? 2 : 1);
+        const code = Number(codeLine.trim());
         if (!Number.isFinite(code)) continue;
-        pairs.push({ code, value: lines[i + 1].trim() });
+        pairs.push({ code, value: valueLine.trim() });
     }
     return pairs;
 }
 
 // Reads sheet metadata without mixing paper-space geometry into the model.
-export function readDxfLayouts(text) {
-    const cursor = new Cursor(readPairs(text));
+export function readDxfLayouts(text, pairs = null) {
+    const cursor = new Cursor(pairs ?? readPairs(text));
     const layouts = [];
     const paperRecords = [];
     let blockOwner = null;
@@ -81,7 +107,10 @@ export function readDxfLayouts(text) {
             .map(({ owner, layoutName, ...view }) => view),
         entities: parseEntitiesSection(new Cursor(paperRecords.filter(r => belongs(r, owner, layout.name))
             .flatMap(r => [r.pair, ...r.groups])), 'ENDSEC', true, true),
-    }));
+    }))
+        // AutoCAD, SolidWorks e o próprio Traço gravam um "Layout1" vazio por padrão. Folha sem janela e sem
+        // entidade não tem o que perder ao salvar em DWG/DXF; tratá-la como layout bloqueava esses formatos.
+        .filter(layout => layout.viewports.length || layout.entities.length);
 }
 
 function entityOwner(groups) {
@@ -1012,7 +1041,8 @@ function hatchDefinitionLines(groups) {
 }
 
 export function parseDxf(text, { preserveBlocks = false, preserveDimensions = false, dimensionGraphics = true, dimensionColor = null, includeInsunits = false, includeLayouts = false } = {}) {
-    const cursor = new Cursor(readPairs(text));
+    const pairs = readPairs(text);
+    const cursor = new Cursor(pairs);
     let layers = [];
     let blocks = new Map();
     let entities = [];
@@ -1045,9 +1075,12 @@ export function parseDxf(text, { preserveBlocks = false, preserveDimensions = fa
         else if (section === 'BLOCKS') blocks = parseBlocks(cursor, preserveDimensions, dimensionGraphics);
         else if (section === 'ENTITIES') entities = parseEntitiesSection(cursor, 'ENDSEC', preserveDimensions, dimensionGraphics, true);
     }
-    const layouts = includeLayouts ? readDxfLayouts(text) : [];
+    const layouts = includeLayouts ? readDxfLayouts(text, pairs) : [];
     const styles=layers.textStyles??{};
     const applyStyles=items=>items.map(e=>{
+        // Geometria pura (o grosso de um DXF pesado) não tem estilo de texto/cota: evita copiar
+        // dezenas de milhares de objetos a cada passada só para espalhar um objeto vazio.
+        if(e.textStyleName===undefined&&e.type!=='dimension'&&!('__styleOverride' in e))return e;
         const ds=e.type==='dimension'?layers.dimStyles?.[e.textStyleName]:null;
         const {__styleOverride:over,...rest}=e;
         const style=ds||over?{...(ds??{}),...(over??{})}:null;
@@ -1056,14 +1089,25 @@ export function parseDxf(text, { preserveBlocks = false, preserveDimensions = fa
     });
     entities=applyStyles(entities);
     for(const b of blocks.values())b.entities=applyStyles(b.entities);
-    entities=entities.flatMap(e=>resolveLeader(e,layers.dimStyles));
-    for(const b of blocks.values())b.entities=b.entities.flatMap(e=>resolveLeader(e,layers.dimStyles));
+    const resolveLeaders=items=>items.some(e=>e.type==='__leader')?items.flatMap(e=>resolveLeader(e,layers.dimStyles)):items;
+    entities=resolveLeaders(entities);
+    for(const b of blocks.values())b.entities=resolveLeaders(b.entities);
     const resolveMeasurement=resolveMeasurementScale(header,layers.dimStyles??{},blocks);
     entities=entities.map(resolveMeasurement);
     for(const b of blocks.values())b.entities=b.entities.map(resolveMeasurement);
     // Opt-in for CAD opening, never the shared cutting/PDF parsers.
     // Expand only DIMENSION graphics, not INSERTs sharing their block.
-    const recolorDimensions = items => items.flatMap(entity => {
+    const recolorDimensions = items => {
+        const out = [];
+        for (const entity of items) {
+            // Sem marca de gráfico de cota e fora de cota, a entidade sai como está (sem cópia).
+            if (entity.type !== 'dimension' && !('__dimensionGraphics' in entity)) { out.push(entity); continue; }
+            const mapped = recolorDimension(entity);
+            for (const item of mapped) out.push(item);
+        }
+        return out;
+    };
+    const recolorDimension = entity => {
         const { __dimensionGraphics, ...clean } = entity;
         if (dimensionColor === null) return [clean];
         if (entity.type === 'dimension') return [{ ...clean, color: dimensionColor }];
@@ -1072,7 +1116,7 @@ export function parseDxf(text, { preserveBlocks = false, preserveDimensions = fa
             return { ...graphic, color: dimensionColor };
         });
         return [clean];
-    });
+    };
     // Read original definitions before replacing any shared/nested blocks.
     const coloredBlocks = [...blocks].map(([name, block]) => [name, { ...block, entities: recolorDimensions(block.entities) }]);
     entities = recolorDimensions(entities);

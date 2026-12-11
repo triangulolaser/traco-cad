@@ -9,6 +9,7 @@ import {
 import {
     createRectangleEntity,
     polylineFillet,
+    polylineFilletReport,
     polylineChamfer,
     createRevcloudFromEntity,
 } from '../src/cad/edit-tools.js';
@@ -148,6 +149,38 @@ test('polylineFillet: arco convexo (centro para dentro) nos dois sentidos', () =
     }
 });
 
+test('polylineFillet: raio = metade do lado curto fecha semicírculos sem vértice repetido', () => {
+    // Caso real (Traço CAD, 09/12/2026): 96,5 x 23 com R11,5 vira oblongo.
+    const pline = { type: 'polyline', closed: true, vertices: [
+        { x: 0, y: 0, bulge: 0 }, { x: 96.5, y: 0, bulge: 0 }, { x: 96.5, y: 23, bulge: 0 }, { x: 0, y: 23, bulge: 0 },
+    ] };
+    const report = polylineFilletReport(pline, 11.5);
+    assert.equal(report.filleted, 4);
+    assert.equal(report.skipped, 0);
+    assert.ok(Math.abs(report.maxUniformRadius - 11.5) < 1e-9);
+    const curves = polylineCurves(report.entity.vertices, true);
+    assert.equal(report.entity.vertices.length, 6, 'lados de 23 somem: 4 arcos + 2 retas');
+    assert.equal(curves.filter((c) => c.kind === 'arc').length, 4);
+    curves.forEach((c) => {
+        const len = c.kind === 'arc' ? c.radius : distance(c.a, c.b);
+        assert.ok(len > 1e-6, 'nenhum trecho de comprimento zero');
+    });
+});
+
+test('polylineFillet: raio maior que metade do lado avisa e não cruza os arcos', () => {
+    const pline = { type: 'polyline', closed: true, vertices: [
+        { x: 0, y: 0, bulge: 0 }, { x: 96.5, y: 0, bulge: 0 }, { x: 96.5, y: 23, bulge: 0 }, { x: 0, y: 23, bulge: 0 },
+    ] };
+    const report = polylineFilletReport(pline, 13.25);
+    assert.equal(report.filleted, 2, 'um canto por lado de 23');
+    assert.equal(report.skipped, 2);
+    assert.ok(Math.abs(report.maxUniformRadius - 11.5) < 1e-9);
+    // Nenhum trecho reto com comprimento negativo/invertido: todos os vértices dentro do retângulo.
+    report.entity.vertices.forEach((v) => {
+        assert.ok(v.x > -1e-9 && v.x < 96.5 + 1e-9 && v.y > -1e-9 && v.y < 23 + 1e-9);
+    });
+});
+
 test('polylineChamfer: aplica chanfro em todos os cantos de uma polilinha fechada', () => {
     const pline = {
         type: 'polyline',
@@ -197,6 +230,40 @@ test('Comando FILLET: suporta opção PoliLinha e Raio', async () => {
     assert.equal(editor.memory.fillet, 20);
     const updated = editor.doc.entities.find((e) => e.id === 'pl1');
     assert.equal(updated.vertices.length, 8, 'A polilinha inteira foi filetada com raio 20');
+});
+
+test('Comando FILLET: avisa o raio máximo quando o raio não cabe', async () => {
+    const pline = { id: 'pl9', type: 'polyline', closed: true, layer: '0', vertices: [
+        { x: 0, y: 0, bulge: 0 }, { x: 96.5, y: 0, bulge: 0 }, { x: 96.5, y: 23, bulge: 0 }, { x: 0, y: 23, bulge: 0 },
+    ] };
+    const editor = createMockEditor(addEntities(createDocument(), [pline]));
+    let pl = 0;
+    editor.getNumber = async () => 13.25;
+    editor.getEntity = async () => (++pl === 1 ? { keyword: 'r' } : pl === 2 ? { entity: pline } : null);
+    await COMMANDS.FILLET.run(editor);
+    const warn = editor.logs.find((l) => l.level === 'error');
+    assert.ok(warn, 'registra aviso');
+    assert.match(warn.msg, /2 canto\(s\) ficaram sem fillet/);
+    assert.match(warn.msg, /11[.,]5/);
+
+    const lines = [
+        { id: 'top', type: 'line', layer: '0', start: { x: 0, y: 23 }, end: { x: 96.5, y: 23 } },
+        { id: 'right', type: 'line', layer: '0', start: { x: 96.5, y: 13.25 - 3.5 }, end: { x: 96.5, y: 0 } },
+        { id: 'bottom', type: 'line', layer: '0', start: { x: 96.5, y: 0 }, end: { x: 0, y: 0 } },
+    ];
+    const ed2 = createMockEditor(addEntities(createDocument(), lines));
+    let n = 0;
+    ed2.getNumber = async () => 13.25;
+    ed2.getEntity = async () => {
+        n++;
+        if (n === 1) return { keyword: 'r' };
+        if (n === 2) return { entity: lines[2], point: { x: 60, y: 0 } };
+        if (n === 3) return { entity: lines[1], point: { x: 96.5, y: 2 } };
+        return null;
+    };
+    await COMMANDS.FILLET.run(ed2);
+    assert.equal(ed2.commits.length, 0, 'nada alterado');
+    assert.match(ed2.logs.find((l) => l.level === 'error')?.msg ?? '', /grande demais.*9[.,]75/);
 });
 
 test('Comando CHAMFER: registrado com aliases e suporta opção PoliLinha e Ângulo', async () => {

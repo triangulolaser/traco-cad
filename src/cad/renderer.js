@@ -30,6 +30,15 @@ export { WebGL2CadSurface };
 
 // Posição de cada entidade na lista do documento; a lista muda a cada commit, então o cache segue o array.
 const drawOrderRanks = new WeakMap();
+// Tolerância em px para considerar a caneta já no início da próxima curva do lote.
+const PEN_EPS = 0.01;
+// Flecha máxima (px) para desenhar arco como corda reta: invisível em qualquer DPR comum.
+export const ARC_CHORD_SAGITTA_PX = 0.25;
+// Passo (px) da amostra de luminância da mira com a cena parada.
+const CROSSHAIR_SAMPLE_CELL = 4;
+// Cena completa acima disto (ms) habilita o quadro rápido por cópia durante pan/zoom.
+export const QUICK_VIEW_MIN_SCENE_MS = 28;
+const nowMs = () => (typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now());
 export function drawOrderRank(doc) {
     const list = doc?.entities ?? [];
     let rank = drawOrderRanks.get(list);
@@ -39,6 +48,24 @@ export function drawOrderRank(doc) {
         drawOrderRanks.set(list, rank);
     }
     return rank;
+}
+
+// Ordena [entity, ...] pela posição no documento. Com dezenas de milhares de itens, o sort com
+// dois Map.get por comparação custava dezenas de ms por quadro; aqui cada item é consultado uma vez
+// e a ordenação é numérica (estável: empate mantém a ordem de chegada).
+export function sortByDrawOrder(list, rank) {
+    const n = list.length;
+    if (n < 2) return list;
+    if (n > 0x1fffff) {
+        list.sort((x, y) => (rank.get(x[0].id) ?? 0) - (rank.get(y[0].id) ?? 0));
+        return list;
+    }
+    const keys = new Float64Array(n);
+    for (let i = 0; i < n; i++) keys[i] = (rank.get(list[i][0].id) ?? 0) * 0x200000 + i;
+    keys.sort();
+    const copy = list.slice();
+    for (let i = 0; i < n; i++) list[i] = copy[keys[i] % 0x200000];
+    return list;
 }
 
 // Mesma regra de ctx.arc: varredura em [0, 2π), com volta completa a partir de 2π.
@@ -196,7 +223,13 @@ export class Renderer {
             state.doc?.layers?.some((l) => l.name === 'LXDS') ||
             /\.lxds/i.test(state.doc?.name ?? '')
         );
-        if (!overlayOnly || !this.overlayCtx) {
+        this.lastDrawQuick = false;
+        if ((!overlayOnly || !this.overlayCtx) && state.quickView && this.blitSceneSnapshot(state)) {
+            this.sceneVersion = (this.sceneVersion ?? 0) + 1;
+            this.lastDrawQuick = true;
+        } else if (!overlayOnly || !this.overlayCtx) {
+            this.sceneVersion = (this.sceneVersion ?? 0) + 1;
+            const sceneStarted = nowMs();
             ctx.save();
             ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
             ctx.fillStyle = this.theme.background;
@@ -226,9 +259,31 @@ export class Renderer {
             const vectors = [];
             const deferred = [];
             const highlighted = [];
+            // Estilo de entidade comum (sem seleção/hover/largura constante) só depende de layer,
+            // cor, tipo e espessura: com dezenas de milhares de arcos, recalcular objeto e chave
+            // por entidade a cada quadro dominava o pan/zoom nos mini PCs.
+            const plainStyles = new Map();
+            const plainStyle = (entity, layer) => {
+                const memo = `${entity.layer}\u0001${typeof entity.color}:${entity.color}\u0001${entity.lineType}\u0001${entity.lineWeight}`;
+                let hit = plainStyles.get(memo);
+                if (!hit) {
+                    const style = this.entityStyle(entity, state, false, false);
+                    const lineType = entity.lineType && entity.lineType !== 'bylayer' ? entity.lineType : layer?.lineType ?? 'CONTINUOUS';
+                    hit = { style, key: `${style.color}|${style.width}|${lineType}` };
+                    plainStyles.set(memo, hit);
+                }
+                return hit;
+            };
+            const layerCache = new Map();
+            const layerFor = (name) => {
+                if (layerCache.has(name)) return layerCache.get(name);
+                const found = layerOf(state.doc, name);
+                layerCache.set(name, found);
+                return found;
+            };
             entities.forEach((entity) => {
                 if (hidden.has(entity.id)) return;
-                const layer = layerOf(state.doc, entity.layer);
+                const layer = layerFor(entity.layer);
                 if (layer && !layer.visible) return;
                 const box = entityBox(entity);
                 const selected = state.selection.has(entity.id);
@@ -252,14 +307,22 @@ export class Renderer {
                     }
                 }
 
-                const style = this.entityStyle(entity, state, selected, hovered);
-                const lineType = entity.lineType && entity.lineType !== 'bylayer' ? entity.lineType : layer?.lineType ?? 'CONTINUOUS';
-
+                const type = entity.type;
                 // Batching para primitivas vetoriais regulares (linhas, círculos, arcos, polilinhas não selecionadas)
-                if (!selected && !hovered && ['line', 'circle', 'arc', 'polyline'].includes(entity.type)) {
+                if (!selected && !hovered && (type === 'line' || type === 'circle' || type === 'arc' || type === 'polyline')) {
                     if (webglActive && !(entity.constantWidth > 0)) return;
-                    vectors.push([entity, style, `${style.color}|${style.width}|${lineType}`]);
-                } else if (selected || hovered) {
+                    if (entity.constantWidth > 0) {
+                        const style = this.entityStyle(entity, state, false, false);
+                        const lineType = entity.lineType && entity.lineType !== 'bylayer' ? entity.lineType : layer?.lineType ?? 'CONTINUOUS';
+                        vectors.push([entity, style, `${style.color}|${style.width}|${lineType}`]);
+                    } else {
+                        const { style, key } = plainStyle(entity, layer);
+                        vectors.push([entity, style, key]);
+                    }
+                    return;
+                }
+                const style = this.entityStyle(entity, state, selected, hovered);
+                if (selected || hovered) {
                     highlighted.push([entity, style]);
                 } else if (entity.type === 'image') {
                     images.push([entity, style]);
@@ -270,8 +333,7 @@ export class Renderer {
             // O índice espacial devolve na ordem da árvore; a sobreposição segue a ordem do documento (DRAWORDER).
             if (spatial) {
                 const rank = drawOrderRank(state.doc);
-                const byOrder = (x, y) => (rank.get(x[0].id) ?? 0) - (rank.get(y[0].id) ?? 0);
-                for (const list of [images, vectors, deferred, highlighted]) if (list.length > 1) list.sort(byOrder);
+                for (const list of [images, vectors, deferred, highlighted]) sortByDrawOrder(list, rank);
             }
             images.forEach(([entity, style]) => this.drawEntity(entity, style));
 
@@ -286,7 +348,12 @@ export class Renderer {
                 ctx.lineCap = 'round';
                 ctx.beginPath();
                 const clip = dashClipFor(batch.dash, viewport, batch.width);
-                batch.curves.forEach((curve) => this.pathCurve(curve, clip));
+                // Caneta contínua: curvas encadeadas (logo/texto explodido em micro-arcos) viram um
+                // só subcaminho, e arcos menores que ~1 px viram corda. Mesmo pixel, fração do custo.
+                this.batchPen = clip || viewport.rotation ? null : { x: NaN, y: NaN };
+                const curves = batch.curves;
+                for (let c = 0; c < curves.length; c++) this.pathCurve(curves[c], clip);
+                this.batchPen = null;
                 ctx.stroke();
                 ctx.restore();
                 batch = null;
@@ -303,6 +370,7 @@ export class Renderer {
             highlighted.forEach(([entity, style]) => this.drawEntity(entity, style));
 
             ctx.restore();
+            this.captureSceneSnapshot(state, nowMs() - sceneStarted);
         }
 
         // Interação em canvas transparente: o mouse ocioso não repinta o desenho.
@@ -384,6 +452,76 @@ export class Renderer {
             ctx.restore();
             this.ctx = this.sceneCtx;
         }
+    }
+
+    // Pan/zoom em desenho pesado: em vez de retraçar dezenas de milhares de curvas a cada evento,
+    // reaproveita a última cena completa (escalada/deslocada) e o editor pede a cena real quando o
+    // movimento para. Só liga quando a cena completa passou de QUICK_VIEW_MIN_SCENE_MS, então
+    // desenhos leves seguem redesenhando tudo a cada quadro.
+    sceneSnapshotKey(state) {
+        return [
+            this.theme?.name,
+            this.dpr,
+            this.canvas?.width,
+            this.canvas?.height,
+            this.viewport.rotation || 0,
+            state.selection?.size ?? 0,
+            state.hover ?? '',
+            state.hiddenIds?.size ?? 0,
+            state.showGrid ? 1 : 0,
+            state.layout ? 1 : 0,
+            state.preview?.length ?? 0,
+        ].join('|');
+    }
+
+    captureSceneSnapshot(state, elapsedMs) {
+        this.lastSceneMs = elapsedMs;
+        if (!(elapsedMs >= QUICK_VIEW_MIN_SCENE_MS) || typeof document === 'undefined' || !this.canvas?.width) {
+            this.sceneSnapshot = null;
+            return;
+        }
+        let snap = this.sceneSnapshot?.canvas;
+        if (!snap) snap = document.createElement('canvas');
+        if (snap.width !== this.canvas.width || snap.height !== this.canvas.height) {
+            snap.width = this.canvas.width;
+            snap.height = this.canvas.height;
+        }
+        const sctx = snap.getContext('2d');
+        if (!sctx) { this.sceneSnapshot = null; return; }
+        sctx.setTransform(1, 0, 0, 1, 0, 0);
+        sctx.clearRect(0, 0, snap.width, snap.height);
+        sctx.drawImage(this.canvas, 0, 0);
+        this.sceneSnapshot = {
+            canvas: snap,
+            doc: state.doc,
+            entities: state.doc?.entities,
+            scale: this.viewport.scale,
+            originX: this.viewport.originX,
+            originY: this.viewport.originY,
+            key: this.sceneSnapshotKey(state),
+        };
+    }
+
+    blitSceneSnapshot(state) {
+        const snap = this.sceneSnapshot;
+        if (!snap || snap.doc !== state.doc || snap.entities !== state.doc?.entities) return false;
+        if (snap.key !== this.sceneSnapshotKey(state)) return false;
+        const { viewport } = this;
+        const k = viewport.scale / snap.scale;
+        // Zoom muito diferente do quadro salvo vira borrão ou some: aí vale a cena real.
+        if (!(k > 0.25 && k < 4)) return false;
+        const ctx = this.sceneCtx;
+        const dpr = this.dpr || 1;
+        ctx.save();
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.fillStyle = this.theme.background;
+        ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
+        const dx = (viewport.originX - snap.originX * k) * dpr;
+        const dy = (viewport.originY - snap.originY * k) * dpr;
+        ctx.setTransform(k, 0, 0, k, dx, dy);
+        ctx.drawImage(snap.canvas, 0, 0);
+        ctx.restore();
+        return true;
     }
 
     entityStyle(entity, state, selected, hovered) {
@@ -698,6 +836,13 @@ export class Renderer {
                 pathDashedSegment(ctx, ax, ay, bx, by, clip);
                 return;
             }
+            const pen = this.batchPen;
+            if (pen) {
+                if (!(Math.abs(pen.x - ax) < PEN_EPS && Math.abs(pen.y - ay) < PEN_EPS)) ctx.moveTo(ax, ay);
+                ctx.lineTo(bx, by);
+                pen.x = bx; pen.y = by;
+                return;
+            }
             ctx.moveTo(ax, ay);
             ctx.lineTo(bx, by);
             return;
@@ -721,6 +866,19 @@ export class Renderer {
         // Canvas usa Y para baixo: ângulo CCW no mundo vira CW na tela.
         const startX = (curve.center.x + Math.cos(curve.start) * curve.radius) * scale + ox;
         const startY = -(curve.center.y + Math.sin(curve.start) * curve.radius) * scale + oy;
+        const pen = this.batchPen;
+        if (pen) {
+            const endX = (curve.center.x + Math.cos(curve.end) * curve.radius) * scale + ox;
+            const endY = -(curve.center.y + Math.sin(curve.end) * curve.radius) * scale + oy;
+            if (!(Math.abs(pen.x - startX) < PEN_EPS && Math.abs(pen.y - startY) < PEN_EPS)) ctx.moveTo(startX, startY);
+            // Flecha do arco (r·(1−cos(θ/2))) abaixo de ~0,25 px: a corda é o mesmo pixel.
+            const sweep = arcSweep(curve.start, curve.end);
+            const sagitta = sweep >= Math.PI ? r : r * (1 - Math.cos(sweep / 2));
+            if (sagitta < ARC_CHORD_SAGITTA_PX) ctx.lineTo(endX, endY);
+            else ctx.arc(cx, cy, r, -curve.start, -curve.end, true);
+            pen.x = endX; pen.y = endY;
+            return;
+        }
         ctx.moveTo(startX, startY);
         ctx.arc(cx, cy, r, -curve.start, -curve.end, true);
     }
@@ -1439,6 +1597,11 @@ export class Renderer {
     // ao passar por textura. Sem leitura de pixels (canvas sem getImageData), vale o tema.
     crosshairOnDark(s) {
         const fallback = this.theme.name === 'dark';
+        // getImageData obriga o navegador a rasterizar a cena pendente e ler da GPU. Com a cena
+        // parada, a amostra só muda quando o cursor anda alguns pixels: reaproveita a última.
+        const cellKey = `${this.sceneVersion ?? 0}|${this.theme.name}|${Math.round(s.x / CROSSHAIR_SAMPLE_CELL)}|${Math.round(s.y / CROSSHAIR_SAMPLE_CELL)}`;
+        if (this.crosshairSampleKey === cellKey && this.lastCrosshairDark !== undefined) return this.lastCrosshairDark;
+        this.crosshairSampleKey = cellKey;
         const ctx = this.sceneCtx ?? this.ctx;
         const dpr = this.dpr || 1;
         const half = 12;
