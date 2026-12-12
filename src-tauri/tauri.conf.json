@@ -1,7 +1,7 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "Traço CAD",
-  "version": "0.3.97",
+  "version": "0.3.98",
   "identifier": "br.com.trls.traco.cad",
   "build": {
     "frontendDist": "../dist",
@@ -36,6 +36,11 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ],
+    "linux": {
+      "deb": {
+        "desktopTemplate": "linux/traco-cad.desktop"
+      }
+    },
     "fileAssociations": [
       {
         "ext": ["dxf", "DXF"],
@@ -98,6 +103,11 @@
       ],
       "windows": {
         "installMode": "passive"
+      }
+    },
+    "deep-link": {
+      "desktop": {
+        "schemes": ["traco-cad"]
       }
     }
   }

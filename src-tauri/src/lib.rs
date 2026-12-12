@@ -150,10 +150,7 @@ fn reveal_in_folder(path: String) -> Result<(), String> {
 
 #[tauri::command]
 fn get_pending_open_files(state: tauri::State<'_, PendingFilesState>) -> Vec<OpenedFile> {
-    let mut lock = state.0.lock().unwrap();
-    let files = lock.clone();
-    lock.clear();
-    files
+    std::mem::take(&mut *state.0.lock().unwrap())
 }
 
 #[tauri::command]
@@ -357,25 +354,46 @@ fn read_and_dispatch_file(app_handle: &tauri::AppHandle, path: PathBuf) {
             bytes,
         };
 
-        // Envia para o frontend se ele já estiver ativo e ouvindo o evento:
-        let _ = app_handle.emit("file-opened", &file);
-
-        // Armazena no estado pendente para o carregamento a frio (cold boot):
+        // A fila é a única entrega; o evento só avisa a janela para esvaziá-la. Com o conteúdo também
+        // no evento, o mesmo desenho poderia chegar duas vezes durante o arranque.
         if let Some(state) = app_handle.try_state::<PendingFilesState>() {
-            let mut lock = state.0.lock().unwrap();
-            lock.push(file);
+            state.0.lock().unwrap().push(file);
         }
+        let _ = app_handle.emit("file-opened", ());
+    }
+}
+
+/// O Windows e o Linux entregam traco-cad://... como argumento do processo; o esquema
+/// não diferencia maiúsculas.
+fn is_open_link(arg: &str) -> bool {
+    const PREFIX: &str = "traco-cad://";
+    arg.get(..PREFIX.len()).is_some_and(|head| head.eq_ignore_ascii_case(PREFIX))
+}
+
+/// Argumentos do processo (arranque ou segunda instância): links traco-cad:// e arquivos da associação.
+fn dispatch_args(app: &tauri::AppHandle, args: impl Iterator<Item = String>, cwd: &std::path::Path) {
+    for arg in args {
+        if is_open_link(&arg) {
+            dispatch_open_link(app, arg);
+            continue;
+        }
+        // O .desktop do Linux usa %U: o gerenciador de arquivos manda file:///...
+        let path = match tauri::Url::parse(&arg) {
+            Ok(url) if url.scheme() == "file" => url.to_file_path().unwrap_or_default(),
+            _ => PathBuf::from(arg),
+        };
+        // join devolve o próprio caminho quando ele já é absoluto.
+        read_and_dispatch_file(app, cwd.join(path));
     }
 }
 
 /// Desenho entregue por link traco-cad://open (o conteúdo vai no próprio link
 /// e é decodificado pela janela). Também traz a janela para a frente.
-#[cfg(any(target_os = "macos", target_os = "ios"))]
 fn dispatch_open_link(app_handle: &tauri::AppHandle, link: String) {
-    let _ = app_handle.emit("link-opened", &link);
     if let Some(state) = app_handle.try_state::<PendingLinksState>() {
         state.0.lock().unwrap().push(link);
     }
+    let _ = app_handle.emit("link-opened", ());
     if let Some(window) = app_handle.webview_windows().values().next() {
         let _ = window.unminimize();
         let _ = window.show();
@@ -393,15 +411,7 @@ pub fn run() {
     #[cfg(desktop)]
     {
         builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
-            for arg in argv.iter().skip(1) {
-                let mut p = PathBuf::from(arg);
-                if p.is_relative() {
-                    p = PathBuf::from(&cwd).join(p);
-                }
-                if p.is_file() {
-                    read_and_dispatch_file(app, p);
-                }
-            }
+            dispatch_args(app, argv.into_iter().skip(1), std::path::Path::new(&cwd));
             if let Some(window) = app.webview_windows().values().next() {
                 let _ = window.unminimize();
                 let _ = window.show();
@@ -411,6 +421,7 @@ pub fn run() {
     }
 
     let app = builder
+        .plugin(tauri_plugin_deep_link::init())
         .manage(PendingFilesState::default())
         .manage(FileLocksState::default())
         .manage(PendingLinksState::default())
@@ -431,21 +442,26 @@ pub fn run() {
                 )?;
             }
 
-            // Captura arquivos passados como argumentos CLI na inicialização:
-            for arg in std::env::args().skip(1) {
-                let p = PathBuf::from(&arg);
-                if p.is_file() {
-                    read_and_dispatch_file(&app.handle(), p);
+            // AppImage e execução fora do instalador: registra traco-cad:// para o usuário atual.
+            // .deb, .msi e setup.exe já registram na instalação; falha aqui não impede abrir o app.
+            #[cfg(any(windows, target_os = "linux"))]
+            {
+                use tauri_plugin_deep_link::DeepLinkExt;
+                if let Err(e) = app.deep_link().register_all() {
+                    eprintln!("Traço: não registrou traco-cad:// ({e})");
                 }
             }
+
+            // Captura arquivos e links passados como argumentos CLI na inicialização:
+            dispatch_args(app.handle(), std::env::args().skip(1), &std::env::current_dir().unwrap_or_default());
 
             Ok(())
         })
         .build(tauri::generate_context!())
         .expect("error while running tauri application");
 
-    // RunEvent::Opened só existe no macOS/iOS; no Windows e no Linux o arquivo
-    // chega como argumento de linha de comando (tratado no setup acima).
+    // RunEvent::Opened só existe no macOS/iOS; no Windows e no Linux o arquivo ou
+    // link chega como argumento de linha de comando (dispatch_args no setup acima).
     app.run(|_app_handle, _event| {
         if matches!(_event, tauri::RunEvent::Exit) {
             fileops::wait_for_pending_save();
@@ -461,4 +477,19 @@ pub fn run() {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_open_link;
+
+    #[test]
+    fn reconhece_link_do_traco_nos_argumentos() {
+        assert!(is_open_link("traco-cad://open?name=a.dxf&z=abc"));
+        assert!(is_open_link("traco-cad://open/?name=a.dxf&z=abc"));
+        assert!(is_open_link("TRACO-CAD://open?z=abc"));
+        for arg in ["/home/a/peça.dxf", "C:\\a\\b.dxf", "traco-cad", "traco-cad.dxf", "https://open", "çççççççç", ""] {
+            assert!(!is_open_link(arg), "{arg}");
+        }
+    }
 }

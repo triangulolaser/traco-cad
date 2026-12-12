@@ -86,9 +86,13 @@ function openOpenedFile(payload) {
     }
 
     const tryOpen = () => {
-        if (window.tracoCad && typeof window.tracoCad.openFile === 'function' && window.tracoCad.tabs) {
-            if (typeof window.tracoCad.openFiles === 'function') window.tracoCad.openFiles([file], { filePath: payload.path });
-            else window.tracoCad.openFile(file, { filePath: payload.path });
+        const cad = window.tracoCad;
+        if (cad && typeof cad.openFile === 'function' && cad.tabs && cad.tabsReady) {
+            // Só depois de as abas salvas voltarem; antes disso o desenho ficaria em duas abas.
+            cad.tabsReady.then(() => {
+                if (typeof cad.openFiles === 'function') cad.openFiles([file], { filePath: payload.path });
+                else cad.openFile(file, { filePath: payload.path });
+            });
             return true;
         }
         return false;
@@ -102,13 +106,7 @@ function openOpenedFile(payload) {
     }
 }
 
-// 1. Escuta arquivos abertos durante a execução (duplo-clique no Finder, Abrir com):
-listen('file-opened', (event) => {
-    console.log('[Tauri] Arquivo aberto via evento:', event.payload);
-    openOpenedFile(event.payload);
-});
-
-// 2. Desenho enviado por outra aplicação pelo link traco-cad://open (vira uma aba sem caminho em disco):
+// 1. Desenho enviado por outra aplicação pelo link traco-cad://open (vira uma aba sem caminho em disco):
 async function openOpenedLink(link) {
     try {
         const drawing = await parseDesktopOpenLink(link);
@@ -119,9 +117,8 @@ async function openOpenedLink(link) {
     }
 }
 
-listen('link-opened', (event) => openOpenedLink(event.payload));
-
-// 3. Processa arquivos e links pendentes do cold boot (inicialização do app):
+// 2. Arquivos e links entregues pelo sistema ficam numa fila no lado nativo; esvaziar a fila entrega
+// cada um uma única vez, no arranque ou com o app já aberto:
 async function drainPendingFiles() {
     try {
         const links = await invoke('get_pending_open_links');
@@ -132,7 +129,7 @@ async function drainPendingFiles() {
     try {
         const pending = await invoke('get_pending_open_files');
         if (Array.isArray(pending) && pending.length > 0) {
-            console.log('[Tauri] Arquivos pendentes do cold boot:', pending.length);
+            console.log('[Tauri] Arquivos recebidos do sistema:', pending.length);
             for (const item of pending) {
                 openOpenedFile(item);
             }
@@ -142,10 +139,20 @@ async function drainPendingFiles() {
     }
 }
 
+// 3. O evento só avisa que há item na fila. A primeira leitura vem depois dos ouvintes, para não perder
+// o que chegar entre uma coisa e outra:
+async function startPendingFiles() {
+    try {
+        await Promise.all([listen('file-opened', drainPendingFiles), listen('link-opened', drainPendingFiles)]);
+    } catch (err) {
+        console.warn('[Tauri] Falha ao ouvir aberturas do sistema:', err);
+    }
+    await drainPendingFiles();
+}
 if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', drainPendingFiles);
+    document.addEventListener('DOMContentLoaded', startPendingFiles);
 } else {
-    drainPendingFiles();
+    startPendingFiles();
 }
 
 // 4. Arraste de arquivos do Explorer/Finder: o webview do Tauri intercepta o drop e entrega

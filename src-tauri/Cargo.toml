@@ -1,6 +1,6 @@
 [package]
 name = "traco-cad"
-version = "0.3.97"
+version = "0.3.98"
 description = "Traço CAD 2D Desktop"
 authors = ["Triângulo Laser Corte e Dobra Ltda."]
 edition = "2021"
@@ -24,6 +24,8 @@ tauri = { version = "2.11.3", features = [] }
 tauri-plugin-log = "2"
 tauri-plugin-dialog = "2"
 drag = "2.1.1"
+# Registra traco-cad:// no Windows e no Linux (no Mac o esquema está no Info.plist).
+tauri-plugin-deep-link = "2"
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 tauri-plugin-updater = "2"

@@ -2334,7 +2334,9 @@ async function initCad(root) {
             tabs = new TabManager(editor, root);
             editor.tabs = tabs;
             setupStartScreen(editor, root, tabs);
-            tabs.init().then(async () => {
+            // Quem abre arquivo de fora (app desktop) espera por aqui: aberto antes de as abas salvas
+            // voltarem, o desenho ficava em duas abas ou atrás da aba restaurada.
+            editor.tabsReady = tabs.init().then(async () => {
                 refreshUi(editor, root);
                 await handlePendingOrUrlImport(editor, tabs);
                 closeBlankLaunchTab(tabs);

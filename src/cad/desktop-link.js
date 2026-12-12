@@ -17,6 +17,14 @@ export function desktopLinkLimit(nav = globalThis.navigator) {
     return DESKTOP_LINK_LIMITS.linux;
 }
 
+// Só o Traço desktop do Mac registra o esquema traco-cad:// no sistema (Info.plist). No Windows e no
+// Linux o link não chega a app nenhum, aberto ou não; quem chama entrega o DXF como arquivo.
+// Quando o Traço desses sistemas registrar o esquema, incluir a plataforma aqui.
+export function desktopLinkSupported(nav = globalThis.navigator) {
+    const platform = `${nav?.userAgentData?.platform || ''} ${nav?.platform || ''} ${nav?.userAgent || ''}`;
+    return /Mac/i.test(platform) && !/iPhone|iPad/i.test(platform);
+}
+
 function toBase64Url(bytes) {
     let bin = '';
     for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
